@@ -5,6 +5,7 @@
 
 mod gen;
 mod json;
+mod macho;
 mod manifest;
 mod setup;
 mod tools;

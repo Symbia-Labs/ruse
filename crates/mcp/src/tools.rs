@@ -619,6 +619,28 @@ fn bundle_file_name(title: &str, fallback: &str) -> String {
     }
 }
 
+/// Pads the copied library so dyld on macOS 27 loads it: the Xcode 27 linker can leave the LINKEDIT string
+/// pool 4 bytes off an 8-byte boundary, which macOS 27 refuses ("mis-aligned LINKEDIT string pool"). The
+/// linker's own ad hoc signature is removed first, because the bundle is signed again afterwards anyway.
+fn align_linkedit(exe: &Path) -> Result<(), String> {
+    let mut image = std::fs::read(exe).map_err(|e| format!("{}: {}", exe.display(), e))?;
+    if crate::macho::align_string_pool(&mut image.clone()).is_err() {
+        let out = Command::new("/usr/bin/codesign")
+            .arg("--remove-signature")
+            .arg(exe)
+            .output()
+            .map_err(|e| format!("could not run codesign: {}", e))?;
+        if !out.status.success() {
+            return Err(format!("codesign --remove-signature failed: {}", String::from_utf8_lossy(&out.stderr).trim()));
+        }
+        image = std::fs::read(exe).map_err(|e| format!("{}: {}", exe.display(), e))?;
+    }
+    if crate::macho::align_string_pool(&mut image).map_err(|e| format!("{}: {}", exe.display(), e))? > 0 {
+        std::fs::write(exe, &image).map_err(|e| format!("{}: {}", exe.display(), e))?;
+    }
+    Ok(())
+}
+
 /// Builds the `.clap` from the shared library. On macOS that is a bundle folder. Elsewhere it is the library renamed.
 fn assemble_bundle(dist: &Path, file: &str, id: &str, version: &str, lib: &Path) -> Result<(PathBuf, String), String> {
     let bundle = dist.join(format!("{}.clap", file));
@@ -635,6 +657,7 @@ fn assemble_bundle(dist: &Path, file: &str, id: &str, version: &str, lib: &Path)
     let macos = bundle.join("Contents/MacOS");
     std::fs::create_dir_all(&macos).map_err(|e| format!("{}: {}", macos.display(), e))?;
     std::fs::copy(lib, macos.join(file)).map_err(|e| format!("{}: {}", lib.display(), e))?;
+    align_linkedit(&macos.join(file))?;
     let plist = format!(
         "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\">\n<dict>\n\t<key>CFBundleDevelopmentRegion</key>\n\t<string>English</string>\n\t<key>CFBundleExecutable</key>\n\t<string>{file}</string>\n\t<key>CFBundleIdentifier</key>\n\t<string>{id}</string>\n\t<key>CFBundleInfoDictionaryVersion</key>\n\t<string>6.0</string>\n\t<key>CFBundleName</key>\n\t<string>{file}</string>\n\t<key>CFBundlePackageType</key>\n\t<string>BNDL</string>\n\t<key>CFBundleSignature</key>\n\t<string>????</string>\n\t<key>CFBundleShortVersionString</key>\n\t<string>{version}</string>\n\t<key>CFBundleVersion</key>\n\t<string>{version}</string>\n\t<key>NSHighResolutionCapable</key>\n\t<true/>\n</dict>\n</plist>\n",
         file = xml_escape(file),
@@ -880,6 +903,7 @@ fn assemble_component(dist: &Path, file: &str, m: &Manifest, pkg: &Package, lib:
     let macos = bundle.join("Contents/MacOS");
     std::fs::create_dir_all(&macos).map_err(|e| format!("{}: {}", macos.display(), e))?;
     std::fs::copy(lib, macos.join(file)).map_err(|e| format!("{}: {}", lib.display(), e))?;
+    align_linkedit(&macos.join(file))?;
     let description = m.description.lines().next().unwrap_or("").trim().to_string();
     let plist = format!(
         "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\">\n<dict>\n\t<key>CFBundleDevelopmentRegion</key>\n\t<string>English</string>\n\t<key>CFBundleExecutable</key>\n\t<string>{file}</string>\n\t<key>CFBundleIdentifier</key>\n\t<string>{id}.au</string>\n\t<key>CFBundleInfoDictionaryVersion</key>\n\t<string>6.0</string>\n\t<key>CFBundleName</key>\n\t<string>{file}</string>\n\t<key>CFBundlePackageType</key>\n\t<string>BNDL</string>\n\t<key>CFBundleSignature</key>\n\t<string>????</string>\n\t<key>CFBundleShortVersionString</key>\n\t<string>{version}</string>\n\t<key>CFBundleVersion</key>\n\t<string>{version}</string>\n\t<key>AudioComponents</key>\n\t<array>\n\t\t<dict>\n\t\t\t<key>name</key>\n\t\t\t<string>{vendor}: {title}</string>\n\t\t\t<key>description</key>\n\t\t\t<string>{description}</string>\n\t\t\t<key>manufacturer</key>\n\t\t\t<string>{manufacturer}</string>\n\t\t\t<key>subtype</key>\n\t\t\t<string>{subtype}</string>\n\t\t\t<key>type</key>\n\t\t\t<string>aufx</string>\n\t\t\t<key>version</key>\n\t\t\t<integer>{number}</integer>\n\t\t\t<key>factoryFunction</key>\n\t\t\t<string>{factory}</string>\n\t\t\t<key>sandboxSafe</key>\n\t\t\t<true/>\n\t\t\t<key>tags</key>\n\t\t\t<array>\n\t\t\t\t<string>Effects</string>\n\t\t\t</array>\n\t\t</dict>\n\t</array>\n</dict>\n</plist>\n",
