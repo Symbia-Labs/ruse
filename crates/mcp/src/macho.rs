@@ -113,7 +113,7 @@ pub fn align_string_pool(image: &mut Vec<u8>) -> Result<usize, String> {
     if s > image.len() {
         return Err("string pool lies past the end of the file".to_string());
     }
-    image.splice(s..s, std::iter::repeat(0u8).take(pad as usize));
+    image.splice(s..s, std::iter::repeat_n(0u8, pad as usize));
     Ok(pad as usize)
 }
 
