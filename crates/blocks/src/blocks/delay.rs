@@ -142,14 +142,13 @@ impl Block for Delay {
             for c in 0..channels {
                 let line = &mut self.lines[c];
                 let lag = c as f64 * 0.25;
-                for k in 0..n {
+                for (k, s) in io.ch[c].iter_mut().enumerate().take(n) {
                     let d = ramp(self.time.0, self.time.1, offset, k)
                         + self.depth * (start + lag + self.lfo_inc * k as f64).sin_tau();
                     let y = line.read(d);
                     line.lp += self.damp * (y - line.lp);
-                    let x = io.ch[c][k];
-                    line.write(x + self.feedback * line.lp);
-                    io.ch[c][k] = y;
+                    line.write(*s + self.feedback * line.lp);
+                    *s = y;
                 }
             }
         }
