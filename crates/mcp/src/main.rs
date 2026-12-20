@@ -308,9 +308,9 @@ mod tests {
     }
 
     #[test]
-    fn the_tool_list_has_twelve_tools() {
+    fn the_tool_list_has_sixteen_tools() {
         let r = ask(r#"{"jsonrpc":"2.0","id":"a","method":"tools/list"}"#);
-        assert_eq!(r.get("result").unwrap().get("tools").unwrap().as_array().unwrap().len(), 12);
+        assert_eq!(r.get("result").unwrap().get("tools").unwrap().as_array().unwrap().len(), 16);
         assert_eq!(r.get("id").unwrap().as_str(), Some("a"));
     }
 

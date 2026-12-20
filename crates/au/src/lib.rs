@@ -25,7 +25,7 @@ macro_rules! export_au {
         pub unsafe extern "C" fn $factory(
             desc: *const $crate::sys::AudioComponentDescription,
         ) -> *mut $crate::sys::PlugInInterface {
-            $crate::wrapper::create::<$plugin>(desc)
+            $crate::wrapper::create_named::<$plugin>(desc, env!("CARGO_PKG_NAME"))
         }
     };
 }

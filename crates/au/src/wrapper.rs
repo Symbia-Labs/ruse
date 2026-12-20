@@ -13,6 +13,7 @@
 
 use crate::sys::*;
 use ruse_core::denormals::FlushToZero;
+use ruse_core::remote::{Identity, Remote};
 use ruse_core::{Channels, Curve, Kind, Layout, ParamInfo as RuseParamInfo, ParamSet, Plugin as RusePlugin, ProcessContext, Scope, Setup};
 use std::cell::UnsafeCell;
 use std::ffi::{c_char, c_void};
@@ -123,6 +124,9 @@ struct Instance {
     // First, so the pointer the host holds is also a pointer to the instance.
     iface: PlugInInterface,
     desc: AudioComponentDescription,
+    /// The listener that lets an agent set this instance's parameters from outside the
+    /// host (ruse_core::remote). Dropped with the instance, which stops it.
+    _remote: Option<Remote>,
     unit: AtomicPtr<c_void>,
     // Run by the render call, and by initialize and reset while no render is under way.
     inner: UnsafeCell<Box<dyn Inner>>,
@@ -179,6 +183,15 @@ unsafe fn inst<'a>(this: *mut c_void) -> &'a Instance {
 /// # Safety
 /// `desc` must be null or point to a valid description.
 pub unsafe fn create<P: RusePlugin + Default + 'static>(desc: *const AudioComponentDescription) -> *mut PlugInInterface {
+    create_named::<P>(desc, "")
+}
+
+/// As `create`, with the plugin's name for its live-control file. `export_au!` passes the
+/// plugin crate's name; an empty name falls back to the component's subtype code.
+///
+/// # Safety
+/// `desc` must be null or point to a valid description.
+pub unsafe fn create_named<P: RusePlugin + Default + 'static>(desc: *const AudioComponentDescription, name: &str) -> *mut PlugInInterface {
     if desc.is_null() {
         return null_mut();
     }
@@ -192,6 +205,8 @@ pub unsafe fn create<P: RusePlugin + Default + 'static>(desc: *const AudioCompon
     let latency = inner.latency();
     let tail = inner.tail();
     let instrument = inner.is_instrument();
+    let plugin = if name.is_empty() { String::from_utf8_lossy(&(*desc).component_sub_type.to_be_bytes()).into_owned() } else { name.trim_end_matches("-au").to_string() };
+    let remote = Remote::start(params.clone(), Identity { plugin, format: "au" });
     let w = Box::new(Instance {
         iface: PlugInInterface {
             open: au_open,
@@ -200,6 +215,7 @@ pub unsafe fn create<P: RusePlugin + Default + 'static>(desc: *const AudioCompon
             reserved: null_mut(),
         },
         desc: *desc,
+        _remote: remote,
         unit: AtomicPtr::new(null_mut()),
         inner: UnsafeCell::new(inner),
         scratch: UnsafeCell::new(Vec::new()),
