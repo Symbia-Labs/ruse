@@ -21,7 +21,7 @@ use std::mem::size_of;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::ptr::{null, null_mut};
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicPtr, AtomicU32, AtomicU64, Ordering};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 /// The most channels a wrapped plugin can have.
 const MAX_CHANNELS: usize = 64;
@@ -127,7 +127,8 @@ struct Instance {
     /// The listener that lets an agent set this instance's parameters from outside the
     /// host (ruse_core::remote). Dropped with the instance, which stops it.
     _remote: Option<Remote>,
-    unit: AtomicPtr<c_void>,
+    // Shared with the live-control listener, which names the unit when it tells the host about a change.
+    unit: Arc<AtomicPtr<c_void>>,
     // Run by the render call, and by initialize and reset while no render is under way.
     inner: UnsafeCell<Box<dyn Inner>>,
     // One buffer for each channel, for a host that hands over empty buffer lists. Filled in at initialize.
@@ -206,7 +207,8 @@ pub unsafe fn create_named<P: RusePlugin + Default + 'static>(desc: *const Audio
     let tail = inner.tail();
     let instrument = inner.is_instrument();
     let plugin = if name.is_empty() { String::from_utf8_lossy(&(*desc).component_sub_type.to_be_bytes()).into_owned() } else { name.trim_end_matches("-au").to_string() };
-    let remote = Remote::start(params.clone(), Identity { plugin, format: "au" });
+    let unit = Arc::new(AtomicPtr::new(null_mut()));
+    let remote = Remote::start_with(params.clone(), Identity { plugin, format: "au" }, Some(host_notifier(unit.clone(), params.clone())));
     let w = Box::new(Instance {
         iface: PlugInInterface {
             open: au_open,
@@ -216,7 +218,7 @@ pub unsafe fn create_named<P: RusePlugin + Default + 'static>(desc: *const Audio
         },
         desc: *desc,
         _remote: remote,
-        unit: AtomicPtr::new(null_mut()),
+        unit,
         inner: UnsafeCell::new(inner),
         scratch: UnsafeCell::new(Vec::new()),
         slices: UnsafeCell::new(Vec::with_capacity(MAX_CHANNELS)),
@@ -263,6 +265,30 @@ fn erase<F: Copy>(f: F) -> unsafe extern "C" fn() {
     assert_eq!(size_of::<F>(), size_of::<unsafe extern "C" fn()>());
     // Every selector's function is a plain C function pointer, so the host casts it back to the right type.
     unsafe { std::mem::transmute_copy::<F, unsafe extern "C" fn()>(&f) }
+}
+
+/// After a value is written from outside the host, tell the host, the way a plugin's own
+/// window would, so the host keeps it in its copy and saves it with the project.
+fn host_notifier(unit: Arc<AtomicPtr<c_void>>, params: ParamSet) -> ruse_core::remote::OnSet {
+    Box::new(move |pi, ch| {
+        let u = unit.load(Ordering::Relaxed);
+        if u.is_null() {
+            return;
+        }
+        let ids: Vec<u32> = match (params.at(pi).info().scope, ch) {
+            (Scope::PerChannel, None) => (0..params.channels()).map(|c| ((pi as u32) << 7) | c as u32).collect(),
+            (_, Some(c)) => vec![((pi as u32) << 7) | c as u32],
+            (Scope::Global, None) => vec![(pi as u32) << 7],
+        };
+        for id in ids {
+            let p = AudioUnitParameter { audio_unit: u, parameter_id: id, scope: SCOPE_GLOBAL, element: 0 };
+            // SAFETY: `u` is the unit the host opened this instance as, set in au_open and
+            // valid until au_close, which drops the listener (and joins its thread) first.
+            unsafe {
+                AUParameterListenerNotify(null_mut(), null_mut(), &p);
+            }
+        }
+    })
 }
 
 unsafe extern "C" fn au_open(this: *mut c_void, unit: AudioComponentInstance) -> OSStatus {

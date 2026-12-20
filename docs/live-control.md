@@ -17,8 +17,13 @@ left by a host that crashed is deleted the next time `live_instances` looks.
 
 Writes go through `ParamSet::set_plain_ch`, the same control-side path as the host's
 own, and the plugin reads them at its next block. The listener never touches the audio
-thread. The host saves the values with its project as usual, because it reads them
-from the plugin when it saves.
+thread.
+
+After each write the Audio Unit tells the host the parameter changed
+(`AUParameterListenerNotify`), as a plugin's own window would. That matters: DaVinci
+Resolve 21.1.2 saves the values it was told about, not the plugin's, so without it a
+value set from outside played but was gone when the project was reopened. The CLAP
+wrapper doesn't tell its host yet.
 
 ## Tools
 
@@ -38,8 +43,8 @@ live_label {"instance": "4211-0", "label": "Dialogue"}
 live_set   {"instance": "Dialogue", "values": {"low_cut_hz": 90, "presence_db": 2.5}}
 ```
 
-A host's own plugin window may not move its controls to the new values until it is
-reopened: the host isn't told about the change.
+The token stays in the file: replies never include it, so it doesn't end up in an
+agent's context or logs.
 
 ## The protocol
 

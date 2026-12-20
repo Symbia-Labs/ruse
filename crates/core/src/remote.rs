@@ -43,6 +43,12 @@ pub struct Identity {
     pub format: &'static str,
 }
 
+/// Called after a write from outside, with the parameter's index in the set and the
+/// channel written (None for all). A format wrapper uses it to tell the host the value
+/// changed, so the host keeps it: Resolve saves the values it was told about, not the
+/// plugin's own.
+pub type OnSet = Box<dyn Fn(usize, Option<usize>) + Send + Sync>;
+
 /// A running instance's listener. Dropping it stops the listener and removes the file.
 pub struct Remote {
     stop: Arc<AtomicBool>,
@@ -100,6 +106,16 @@ struct Card {
 }
 
 impl Card {
+    /// What the file holds: the reply's card plus the token.
+    fn file_json(&self) -> Json {
+        let mut j = self.json();
+        if let Json::Obj(o) = &mut j {
+            o.push(("token".to_string(), Json::str(self.token.clone())));
+        }
+        j
+    }
+
+    /// What a reply shows: never the token, so it stays out of an agent's context and logs.
     fn json(&self) -> Json {
         Json::obj(vec![
             ("id", Json::str(self.id.clone())),
@@ -108,7 +124,6 @@ impl Card {
             ("host", Json::str(host_name())),
             ("pid", Json::Num(std::process::id() as f64)),
             ("port", Json::Num(self.port as f64)),
-            ("token", Json::str(self.token.clone())),
             ("label", Json::str(self.label.clone())),
         ])
     }
@@ -118,6 +133,11 @@ impl Remote {
     /// Starts listening for this instance. Returns None, and the plugin runs as before,
     /// when the port or the file can't be made. `RUSE_REMOTE=0` turns it off.
     pub fn start(params: ParamSet, identity: Identity) -> Option<Remote> {
+        Remote::start_with(params, identity, None)
+    }
+
+    /// As `start`, calling `on_set` after each value written from outside.
+    pub fn start_with(params: ParamSet, identity: Identity, on_set: Option<OnSet>) -> Option<Remote> {
         if std::env::var("RUSE_REMOTE").is_ok_and(|v| v == "0") {
             return None;
         }
@@ -129,12 +149,12 @@ impl Remote {
         let id = format!("{}-{}", std::process::id(), SEQUENCE.fetch_add(1, Ordering::Relaxed));
         let file = dir.join(format!("{id}.json"));
         let card = Arc::new(Mutex::new(Card { id, identity, port, token: token(), label: String::new() }));
-        write_private(&file, &card.lock().ok()?.json().pretty()).ok()?;
+        write_private(&file, &card.lock().ok()?.file_json().pretty()).ok()?;
         let stop = Arc::new(AtomicBool::new(false));
         let (stop2, file2) = (stop.clone(), file.clone());
         let thread = std::thread::Builder::new()
             .name("ruse-remote".into())
-            .spawn(move || serve(listener, params, card, file2, stop2))
+            .spawn(move || serve(listener, params, card, file2, stop2, on_set))
             .ok()?;
         Some(Remote { stop, thread: Some(thread), file, port })
     }
@@ -150,19 +170,19 @@ impl Drop for Remote {
     }
 }
 
-fn serve(listener: TcpListener, params: ParamSet, card: Arc<Mutex<Card>>, file: PathBuf, stop: Arc<AtomicBool>) {
+fn serve(listener: TcpListener, params: ParamSet, card: Arc<Mutex<Card>>, file: PathBuf, stop: Arc<AtomicBool>, on_set: Option<OnSet>) {
     while !stop.load(Ordering::Relaxed) {
         match listener.accept() {
             Ok((stream, _)) => {
                 // One client at a time, briefly: a request is a line and its reply.
-                let _ = talk(stream, &params, &card, &file, &stop);
+                let _ = talk(stream, &params, &card, &file, &stop, on_set.as_ref());
             }
             Err(_) => std::thread::sleep(Duration::from_millis(50)),
         }
     }
 }
 
-fn talk(stream: TcpStream, params: &ParamSet, card: &Mutex<Card>, file: &PathBuf, stop: &AtomicBool) -> std::io::Result<()> {
+fn talk(stream: TcpStream, params: &ParamSet, card: &Mutex<Card>, file: &PathBuf, stop: &AtomicBool, on_set: Option<&OnSet>) -> std::io::Result<()> {
     stream.set_nonblocking(false)?;
     stream.set_read_timeout(Some(Duration::from_millis(100)))?;
     let mut out = stream.try_clone()?;
@@ -173,7 +193,7 @@ fn talk(stream: TcpStream, params: &ParamSet, card: &Mutex<Card>, file: &PathBuf
         match reader.read_line(&mut line) {
             Ok(0) => return Ok(()),
             Ok(_) => {
-                let reply = answer(line.trim(), params, card, file);
+                let reply = answer(line.trim(), params, card, file, on_set);
                 out.write_all(reply.compact().as_bytes())?;
                 out.write_all(b"\n")?;
             }
@@ -189,7 +209,7 @@ fn error(msg: impl Into<String>) -> Json {
 }
 
 /// Answers one request line.
-fn answer(line: &str, params: &ParamSet, card: &Mutex<Card>, file: &PathBuf) -> Json {
+fn answer(line: &str, params: &ParamSet, card: &Mutex<Card>, file: &PathBuf, on_set: Option<&OnSet>) -> Json {
     let Ok(req) = parse(line) else { return error("a request is one JSON object per line") };
     let Ok(mut c) = card.lock() else { return error("instance is shutting down") };
     if req.get("token").and_then(Json::as_str) != Some(c.token.as_str()) {
@@ -204,7 +224,7 @@ fn answer(line: &str, params: &ParamSet, card: &Mutex<Card>, file: &PathBuf) -> 
         Some("label") => {
             let Some(l) = req.get("label").and_then(Json::as_str) else { return error("label is required") };
             c.label = l.to_string();
-            let _ = write_private(file, &c.json().pretty());
+            let _ = write_private(file, &c.file_json().pretty());
             state(&c)
         }
         Some("set") => {
@@ -213,7 +233,11 @@ fn answer(line: &str, params: &ParamSet, card: &Mutex<Card>, file: &PathBuf) -> 
             let mut errors = Vec::new();
             for (id, v) in values {
                 match plain_value(params, id, v).and_then(|plain| params.set_plain_ch(id, channel, plain)) {
-                    Ok(_) => {}
+                    Ok(_) => {
+                        if let (Some(f), Some(i)) = (on_set, params.iter().position(|p| p.info().id == id.as_str())) {
+                            f(i, channel);
+                        }
+                    }
                     Err(e) => errors.push(Json::str(e)),
                 }
             }
@@ -383,7 +407,14 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("ruse-remote-test-{}", std::process::id()));
         std::env::set_var("RUSE_INSTANCES", &dir);
         let params = set();
-        let remote = Remote::start(params.clone(), Identity { plugin: "test-eq".into(), format: "au" }).expect("starts");
+        let told = Arc::new(Mutex::new(Vec::new()));
+        let t2 = told.clone();
+        let remote = Remote::start_with(
+            params.clone(),
+            Identity { plugin: "test-eq".into(), format: "au" },
+            Some(Box::new(move |i, ch| t2.lock().unwrap().push((i, ch)))),
+        )
+        .expect("starts");
 
         // The file lists it, privately.
         let files: Vec<_> = std::fs::read_dir(&dir).unwrap().flatten().map(|e| e.path()).collect();
@@ -406,6 +437,8 @@ mod tests {
         assert_eq!(r.get("ok").and_then(Json::as_bool), Some(true), "{}", r.compact());
         assert_eq!(params.by_id("gain").unwrap().get(), -3.5);
         assert_eq!(params.by_id("shape").unwrap().get(), 1.0);
+        assert_eq!(*told.lock().unwrap(), vec![(0, None), (1, None)], "the wrapper is told, to tell the host");
+        assert!(!r.compact().contains(&tok), "replies never carry the token");
 
         let r = ask(&mut s, &format!(r#"{{"token":"{tok}","op":"set","values":{{"gain":40}}}}"#));
         assert_eq!(r.get("ok").and_then(Json::as_bool), Some(false));

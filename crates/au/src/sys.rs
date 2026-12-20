@@ -363,8 +363,21 @@ extern "C" {
     pub fn CFDictionaryGetTypeID() -> usize;
 }
 
+/// Names one parameter of one unit, for AUParameterListenerNotify.
+#[repr(C)]
+pub struct AudioUnitParameter {
+    pub audio_unit: AudioComponentInstance,
+    pub parameter_id: u32,
+    pub scope: u32,
+    pub element: u32,
+}
+
 #[link(name = "AudioToolbox", kind = "framework")]
 extern "C" {
+    /// Tells every listener (the host's included) that a parameter changed. Null listener
+    /// and object notify all of them.
+    pub fn AUParameterListenerNotify(listener: *mut c_void, object: *mut c_void, parameter: *const AudioUnitParameter) -> OSStatus;
+
     pub fn AudioUnitRender(
         unit: AudioComponentInstance,
         action_flags: *mut AudioUnitRenderActionFlags,
