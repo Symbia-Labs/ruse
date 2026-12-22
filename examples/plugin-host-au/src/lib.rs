@@ -544,4 +544,80 @@ mod tests {
         assert!((back.expect("the slot's file restored the effect") + 7.0).abs() < 1e-3);
         let _ = std::fs::remove_file(state_file(a.control.slot_number()));
     }
+
+    /// Hosts each effect named in RUSE_TEST_UNITS (names or codes, separated by ';'), the way
+    /// Plugin Host does in a session: loads it, renders, moves one parameter, and checks that a
+    /// second instance gets the value back from the saved state. Run it by hand on a Mac with
+    /// those effects: RUSE_TEST_UNITS='Guitar Rig 6;UAD' cargo test -p plugin-host-au -- --ignored
+    #[test]
+    #[ignore]
+    fn hosts_installed_effects() {
+        let Ok(list) = std::env::var("RUSE_TEST_UNITS") else {
+            return;
+        };
+        let mut failed = Vec::new();
+        for query in list.split(';').map(str::trim).filter(|q| !q.is_empty()) {
+            match host_one(query) {
+                Ok(note) => println!("PASS {query}: {note}"),
+                Err(e) => {
+                    println!("FAIL {query}: {e}");
+                    failed.push(query.to_string());
+                }
+            }
+        }
+        assert!(failed.is_empty(), "failed: {failed:?}");
+    }
+
+    fn host_one(query: &str) -> Result<String, String> {
+        let started = std::time::Instant::now();
+        let mut a = PluginHost::default();
+        a.prepare(&Setup { sample_rate: 48000.0, channels: 2, max_block: 512 });
+        let ext = a.extension().unwrap();
+        let r = ext.handle("load", &Json::obj(vec![("unit", Json::str(query))])).unwrap();
+        if r.get("ok") != Some(&Json::Bool(true)) {
+            return Err(r.compact());
+        }
+        let name = r.get("loaded").and_then(|l| l.get("name")).and_then(Json::as_str).unwrap_or("").to_string();
+        let params = r.get("params").and_then(Json::as_array).unwrap_or(&[]).to_vec();
+        let mut l = vec![0.1f32; 4096];
+        let mut rr = vec![-0.1f32; 4096];
+        a.process(&mut [&mut l[..], &mut rr[..]], &ProcessContext::offline(48000.0));
+        if !l.iter().chain(rr.iter()).all(|v| v.is_finite()) {
+            return Err("rendered a non-finite sample".into());
+        }
+        // A writable, continuous parameter, moved a third of the way from its value.
+        let pick = params.iter().find(|p| {
+            p.get("read_only").is_none()
+                && p.get("choices").is_none()
+                && p.get("max").and_then(Json::as_f64).unwrap_or(0.0) > p.get("min").and_then(Json::as_f64).unwrap_or(0.0)
+        });
+        let Some(p) = pick else {
+            return Ok(format!("{name}: {} params, none writable and continuous; rendered", params.len()));
+        };
+        let (min, max) = (p.get("min").and_then(Json::as_f64).unwrap(), p.get("max").and_then(Json::as_f64).unwrap());
+        let now = p.get("value").and_then(Json::as_f64).unwrap_or(min);
+        let target = if now < (min + max) / 2.0 { now + (max - now) / 3.0 } else { now - (now - min) / 3.0 };
+        let id = p.get("id").unwrap().clone();
+        let set = ext.handle("inner_set", &Json::obj(vec![("param", id.clone()), ("value", Json::Num(target))])).unwrap();
+        let read = set.get("param").and_then(|p| p.get("value")).and_then(Json::as_f64).ok_or(set.compact())?;
+        let saved = ext.save();
+        let b = PluginHost::default();
+        let ext_b = b.extension().unwrap();
+        if !ext_b.load(&saved) {
+            return Err(format!("{name}: a second instance would not load {} bytes of state", saved.len()));
+        }
+        let got = ext_b.handle("inner_get", &Json::obj(vec![("param", id)])).unwrap();
+        let back = got.get("param").and_then(|p| p.get("value")).and_then(Json::as_f64).ok_or(got.compact())?;
+        let pname = p.get("name").and_then(Json::as_str).unwrap_or("?");
+        if (back - read).abs() > 1e-3 * (1.0 + read.abs()) {
+            return Err(format!("{name}: '{pname}' set to {read}, came back as {back}"));
+        }
+        let _ = std::fs::remove_file(state_file(a.control.slot_number()));
+        Ok(format!(
+            "{name}: {} params, '{pname}' {now} -> {read}, restored {back} from {} bytes, {:.1}s",
+            params.len(),
+            saved.len(),
+            started.elapsed().as_secs_f32()
+        ))
+    }
 }
