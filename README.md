@@ -44,7 +44,7 @@ Ask it for a plugin, such as a tilt equalizer with one knob. [Getting started](d
 
 ## What is in it
 
-- **Sixteen MCP tools** to create, build, check, render and package plugins, and to set a running plugin's parameters from outside its host. Every tool also runs from the shell.
+- **Seventeen MCP tools** to create, build, check, render and package plugins, and to set a running plugin's parameters from outside its host, including plugins it runs inside Plugin Host. Every tool also runs from the shell.
 - **Fifteen DSP blocks** and a graph format, so most plugins need no code: filters, a parametric and a harmonic equalizer, a compressor, gate and expander, a brickwall limiter, saturation, a bitcrusher, delay with chorus and flanger, reverb with freeze and early reflections, a pitch shifter with formant control, tremolo, mid/side, and tone and noise generators. See [blocks](docs/blocks.md).
 - **Nodes that arrange the blocks**: chains, parallel and multiplied branches, bands split by Linkwitz-Riley crossovers, oversampling for clean saturation, feedback loops down to one sample for filtered echoes and plucked strings, and taps an envelope can follow. LFOs and envelope followers drive any argument. See [graph format](docs/graph-format.md).
 - **Sidechain input** in both formats, so a kick can duck a bass or a voice can duck music.

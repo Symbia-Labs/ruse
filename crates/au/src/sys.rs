@@ -361,7 +361,15 @@ extern "C" {
     pub fn CFDictionarySetValue(dict: CFMutableDictionaryRef, key: *const c_void, value: *const c_void);
     pub fn CFDictionaryGetValue(dict: CFDictionaryRef, key: *const c_void) -> *const c_void;
     pub fn CFDictionaryGetTypeID() -> usize;
+    pub fn CFPropertyListCreateData(alloc: *const c_void, list: CFTypeRef, format: isize, options: usize, error: *mut CFTypeRef) -> CFDataRef;
+    pub fn CFPropertyListCreateWithData(alloc: *const c_void, data: CFDataRef, options: usize, format: *mut isize, error: *mut CFTypeRef) -> CFTypeRef;
 }
+
+/// `kCFPropertyListBinaryFormat_v1_0`.
+pub const CF_PROPERTY_LIST_BINARY: isize = 200;
+
+/// A component the system knows, as `AudioComponentFindNext` hands it back.
+pub type AudioComponent = *mut c_void;
 
 /// Names one parameter of one unit, for AUParameterListenerNotify.
 #[repr(C)]
@@ -377,6 +385,48 @@ extern "C" {
     /// Tells every listener (the host's included) that a parameter changed. Null listener
     /// and object notify all of them.
     pub fn AUParameterListenerNotify(listener: *mut c_void, object: *mut c_void, parameter: *const AudioUnitParameter) -> OSStatus;
+
+    pub fn AudioComponentFindNext(after: AudioComponent, desc: *const AudioComponentDescription) -> AudioComponent;
+    pub fn AudioComponentInstanceNew(component: AudioComponent, out: *mut AudioComponentInstance) -> OSStatus;
+    pub fn AudioComponentInstanceDispose(unit: AudioComponentInstance) -> OSStatus;
+    pub fn AudioComponentCopyName(component: AudioComponent, out: *mut CFStringRef) -> OSStatus;
+    pub fn AudioComponentGetDescription(component: AudioComponent, out: *mut AudioComponentDescription) -> OSStatus;
+    pub fn AudioUnitInitialize(unit: AudioComponentInstance) -> OSStatus;
+    pub fn AudioUnitUninitialize(unit: AudioComponentInstance) -> OSStatus;
+    pub fn AudioUnitReset(unit: AudioComponentInstance, scope: AudioUnitScope, element: AudioUnitElement) -> OSStatus;
+    pub fn AudioUnitGetPropertyInfo(
+        unit: AudioComponentInstance,
+        id: AudioUnitPropertyID,
+        scope: AudioUnitScope,
+        element: AudioUnitElement,
+        size: *mut u32,
+        writable: *mut u8,
+    ) -> OSStatus;
+    pub fn AudioUnitGetProperty(
+        unit: AudioComponentInstance,
+        id: AudioUnitPropertyID,
+        scope: AudioUnitScope,
+        element: AudioUnitElement,
+        data: *mut c_void,
+        size: *mut u32,
+    ) -> OSStatus;
+    pub fn AudioUnitSetProperty(
+        unit: AudioComponentInstance,
+        id: AudioUnitPropertyID,
+        scope: AudioUnitScope,
+        element: AudioUnitElement,
+        data: *const c_void,
+        size: u32,
+    ) -> OSStatus;
+    pub fn AudioUnitGetParameter(unit: AudioComponentInstance, id: AudioUnitParameterID, scope: AudioUnitScope, element: AudioUnitElement, value: *mut f32) -> OSStatus;
+    pub fn AudioUnitSetParameter(
+        unit: AudioComponentInstance,
+        id: AudioUnitParameterID,
+        scope: AudioUnitScope,
+        element: AudioUnitElement,
+        value: f32,
+        offset_frames: u32,
+    ) -> OSStatus;
 
     pub fn AudioUnitRender(
         unit: AudioComponentInstance,

@@ -26,6 +26,35 @@ pub fn save(params: &ParamSet) -> Vec<u8> {
     bytes
 }
 
+/// The section a plugin's extension adds after the values. Readers older than it stop at the
+/// values, so a state with one still loads there.
+const EXTRA: &[u8; 4] = b"XTRA";
+
+/// As `save`, with a plugin extension's bytes after the values.
+pub fn save_with(params: &ParamSet, extra: &[u8]) -> Vec<u8> {
+    let mut bytes = save(params);
+    if !extra.is_empty() {
+        bytes.extend_from_slice(EXTRA);
+        bytes.extend_from_slice(&(extra.len() as u64).to_le_bytes());
+        bytes.extend_from_slice(extra);
+    }
+    bytes
+}
+
+/// The extension's bytes in a saved state, if it has them.
+pub fn extra(bytes: &[u8]) -> Option<&[u8]> {
+    let u32_at = |at: usize| bytes.get(at..at + 4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]) as usize);
+    let mut at = 12usize;
+    for _ in 0..u32_at(8)? {
+        at += 4 + 4 * u32_at(at)?;
+    }
+    if bytes.get(at..at + 4)? != &EXTRA[..] {
+        return None;
+    }
+    let len = u64::from_le_bytes(bytes.get(at + 4..at + 12)?.try_into().ok()?) as usize;
+    bytes.get(at + 12..at + 12 + len)
+}
+
 /// Applies saved bytes, then lets the plugin's listener hear about the change. Returns false, changing
 /// nothing it can avoid, if the bytes are not a RUSE state or end early.
 pub fn load(params: &ParamSet, bytes: &[u8]) -> bool {
@@ -68,6 +97,18 @@ pub fn load(params: &ParamSet, bytes: &[u8]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn extra_bytes_come_back_and_leave_the_values_loadable() {
+        let a = set();
+        a.at(0).set(-6.0);
+        let bytes = save_with(&a, b"inner state");
+        assert_eq!(extra(&bytes), Some(&b"inner state"[..]));
+        assert_eq!(extra(&save(&a)), None);
+        let b = set();
+        assert!(load(&b, &bytes));
+        assert_eq!(b.at(0).get(), -6.0);
+    }
     use crate::param::ParamInfo;
 
     fn set() -> ParamSet {

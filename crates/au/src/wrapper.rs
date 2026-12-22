@@ -14,6 +14,7 @@
 use crate::sys::*;
 use ruse_core::denormals::FlushToZero;
 use ruse_core::remote::{Identity, Remote};
+use ruse_core::Extension;
 use ruse_core::{Channels, Curve, Kind, Layout, ParamInfo as RuseParamInfo, ParamSet, Plugin as RusePlugin, ProcessContext, Scope, Setup};
 use std::cell::UnsafeCell;
 use std::ffi::{c_char, c_void};
@@ -48,11 +49,15 @@ trait Inner: Send {
     fn process_with_sidechain(&mut self, channels: &mut [&mut [f32]], sidechain: &[&[f32]], ctx: &ProcessContext);
     fn latency(&self) -> u32;
     fn tail(&self) -> u32;
+    fn extension(&self) -> Option<Arc<dyn Extension>>;
     fn is_instrument(&self) -> bool;
     fn midi(&mut self, status: u8, data1: u8, data2: u8, offset: u32);
 }
 
 impl<P: RusePlugin> Inner for P {
+    fn extension(&self) -> Option<Arc<dyn Extension>> {
+        RusePlugin::extension(self)
+    }
     fn is_instrument(&self) -> bool {
         RusePlugin::is_instrument(self)
     }
@@ -136,6 +141,8 @@ struct Instance {
     // Set up before rendering and used only by the render call, so it never allocates while running.
     slices: UnsafeCell<Vec<&'static mut [f32]>>,
     params: ParamSet,
+    // State and live-control requests beyond the parameters, if the plugin has them.
+    ext: Option<Arc<dyn Extension>>,
     min_channels: u32,
     max_channels: u32,
     // An effect takes as many channels in as it gives out, and the host sets each side with its own
@@ -208,7 +215,8 @@ pub unsafe fn create_named<P: RusePlugin + Default + 'static>(desc: *const Audio
     let instrument = inner.is_instrument();
     let plugin = if name.is_empty() { String::from_utf8_lossy(&(*desc).component_sub_type.to_be_bytes()).into_owned() } else { name.trim_end_matches("-au").to_string() };
     let unit = Arc::new(AtomicPtr::new(null_mut()));
-    let remote = Remote::start_with(params.clone(), Identity { plugin, format: "au" }, Some(host_notifier(unit.clone(), params.clone())));
+    let ext = inner.extension();
+    let remote = Remote::start_full(params.clone(), Identity { plugin, format: "au" }, Some(host_notifier(unit.clone(), params.clone())), ext.clone());
     let w = Box::new(Instance {
         iface: PlugInInterface {
             open: au_open,
@@ -223,6 +231,7 @@ pub unsafe fn create_named<P: RusePlugin + Default + 'static>(desc: *const Audio
         scratch: UnsafeCell::new(Vec::new()),
         slices: UnsafeCell::new(Vec::with_capacity(MAX_CHANNELS)),
         params,
+        ext,
         min_channels: min,
         max_channels: max,
         in_channels: AtomicU32::new(channels),
@@ -739,7 +748,8 @@ unsafe fn class_info(w: &Instance) -> CFDictionaryRef {
     CFDictionarySetValue(dict, k, v);
     CFRelease(k);
     CFRelease(v);
-    let bytes = ruse_core::state::save(&w.params);
+    let extra = w.ext.as_ref().map(|e| e.save()).unwrap_or_default();
+    let bytes = ruse_core::state::save_with(&w.params, &extra);
     let k = cf_string("data");
     let v = CFDataCreate(null(), bytes.as_ptr(), bytes.len() as isize);
     CFDictionarySetValue(dict, k, v);
@@ -785,6 +795,10 @@ unsafe fn apply_class_info(w: &Instance, dict: CFDictionaryRef) -> OSStatus {
         return ERR_INVALID_PROPERTY_VALUE;
     }
     let bytes = std::slice::from_raw_parts(CFDataGetBytePtr(data), CFDataGetLength(data).max(0) as usize);
+    // The extension's state first: a plugin host loads its plugin there, before the values arrive.
+    if let (Some(e), Some(extra)) = (w.ext.as_ref(), ruse_core::state::extra(bytes)) {
+        e.load(extra);
+    }
     if ruse_core::state::load(&w.params, bytes) {
         NO_ERR
     } else {

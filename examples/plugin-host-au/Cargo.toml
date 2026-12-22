@@ -1,0 +1,14 @@
+[package]
+name = "plugin-host-au"
+version = "0.0.1"
+edition = "2021"
+license = "MIT"
+description = "Runs another Audio Unit inside a RUSE plugin, so an agent can set its parameters and keep its state in a host that gives no other way in."
+
+[lib]
+name = "plugin_host_au"
+crate-type = ["cdylib"]
+
+[dependencies]
+ruse-core = { workspace = true }
+ruse-au = { workspace = true }

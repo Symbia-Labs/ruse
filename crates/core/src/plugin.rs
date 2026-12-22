@@ -33,6 +33,28 @@ impl ProcessContext {
     }
 }
 
+/// What a plugin adds to its format wrapper beyond parameters: state the parameters don't
+/// hold, and requests over live control beyond get, set and label. Shared with the wrapper,
+/// so every method takes `&self` and may run on any thread but the audio thread.
+pub trait Extension: Send + Sync {
+    /// Answers a live-control request whose `op` the wrapper doesn't know. None: not mine.
+    fn handle(&self, op: &str, request: &crate::value::Json) -> Option<crate::value::Json> {
+        let _ = (op, request);
+        None
+    }
+
+    /// Bytes the host saves with the project, beside the parameters' values.
+    fn save(&self) -> Vec<u8> {
+        Vec::new()
+    }
+
+    /// Restores bytes `save` made. Called before the parameters' values are restored.
+    fn load(&self, bytes: &[u8]) -> bool {
+        let _ = bytes;
+        false
+    }
+}
+
 pub trait Plugin: Send {
     fn layout(&self) -> Layout;
 
@@ -71,4 +93,9 @@ pub trait Plugin: Send {
     /// One MIDI message for an instrument, `offset` frames into the next block. Called on
     /// the audio thread just before `process`, in the order the host sent them.
     fn midi(&mut self, _status: u8, _data1: u8, _data2: u8, _offset: u32) {}
+
+    /// State and requests beyond the parameters (see `Extension`). Most plugins have none.
+    fn extension(&self) -> Option<std::sync::Arc<dyn Extension>> {
+        None
+    }
 }

@@ -1,0 +1,77 @@
+#!/bin/zsh
+# Build the Plugin Host Audio Unit, assemble its .component bundle
+# in examples/plugin-host-au/dist and install it in ~/Library/Audio/Plug-Ins/Components
+# (SKIP_INSTALL=1 skips that). Then check it with: auval -v aufx Phst Symb
+# Plugin Host is hand-written Rust, not a manifest, so package_plugin does not build it.
+set -e
+cd "$(dirname "$0")/../.."
+cargo build --release -p plugin-host-au
+B="examples/plugin-host-au/dist/Plugin Host.component"
+mkdir -p "$B/Contents/MacOS"
+cp target/release/libplugin_host_au.dylib "$B/Contents/MacOS/Plugin Host"
+cat > "$B/Contents/Info.plist" <<'PLIST'
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleDevelopmentRegion</key>
+	<string>English</string>
+	<key>CFBundleExecutable</key>
+	<string>Plugin Host</string>
+	<key>CFBundleIdentifier</key>
+	<string>symbia-labs.plugin-host.au</string>
+	<key>CFBundleInfoDictionaryVersion</key>
+	<string>6.0</string>
+	<key>CFBundleName</key>
+	<string>Plugin Host</string>
+	<key>CFBundlePackageType</key>
+	<string>BNDL</string>
+	<key>CFBundleSignature</key>
+	<string>????</string>
+	<key>CFBundleShortVersionString</key>
+	<string>0.0.1</string>
+	<key>CFBundleVersion</key>
+	<string>0.0.1</string>
+	<key>AudioComponents</key>
+	<array>
+		<dict>
+			<key>name</key>
+			<string>Symbia Labs: Plugin Host</string>
+			<key>description</key>
+			<string>Runs another Audio Unit, so an agent can set its parameters over live control.</string>
+			<key>manufacturer</key>
+			<string>Symb</string>
+			<key>subtype</key>
+			<string>Phst</string>
+			<key>type</key>
+			<string>aufx</string>
+			<key>version</key>
+			<integer>1</integer>
+			<key>factoryFunction</key>
+			<string>PluginHostFactory</string>
+			<key>sandboxSafe</key>
+			<true/>
+			<key>tags</key>
+			<array>
+				<string>Effects</string>
+			</array>
+		</dict>
+	</array>
+</dict>
+</plist>
+PLIST
+printf 'BNDL????' > "$B/Contents/PkgInfo"
+codesign --force --sign - "$B"
+echo "$B"
+# Install through the shared script beside the repo when there is one; otherwise copy the bundle in.
+if [[ -n $SKIP_INSTALL ]]; then
+  echo "== install skipped (SKIP_INSTALL)"
+elif [[ -x ../scripts/install-app.sh ]]; then
+  ../scripts/install-app.sh "$B"
+else
+  D="$HOME/Library/Audio/Plug-Ins/Components/$(basename "$B")"
+  mkdir -p "$(dirname "$D")"
+  rm -rf "$D"
+  ditto "$B" "$D"
+  echo "== installed $(basename "$B") -> $D"
+fi
