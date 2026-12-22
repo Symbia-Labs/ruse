@@ -143,6 +143,8 @@ struct Instance {
     params: ParamSet,
     // State and live-control requests beyond the parameters, if the plugin has them.
     ext: Option<Arc<dyn Extension>>,
+    // The instance's address for the extension's state_changed function, cleared at close.
+    link: Arc<Mutex<usize>>,
     min_channels: u32,
     max_channels: u32,
     // An effect takes as many channels in as it gives out, and the host sets each side with its own
@@ -232,6 +234,7 @@ pub unsafe fn create_named<P: RusePlugin + Default + 'static>(desc: *const Audio
         slices: UnsafeCell::new(Vec::with_capacity(MAX_CHANNELS)),
         params,
         ext,
+        link: Arc::new(Mutex::new(0)),
         min_channels: min,
         max_channels: max,
         in_channels: AtomicU32::new(channels),
@@ -267,7 +270,22 @@ pub unsafe fn create_named<P: RusePlugin + Default + 'static>(desc: *const Audio
             }; MAX_SIDECHAIN],
         }),
     });
-    Box::into_raw(w) as *mut PlugInInterface
+    let raw = Box::into_raw(w);
+    if let Some(ext) = (*raw).ext.as_ref() {
+        if let Ok(mut at) = (*raw).link.lock() {
+            *at = raw as usize;
+        }
+        let link = (*raw).link.clone();
+        ext.attach(Box::new(move || {
+            let Ok(at) = link.lock() else { return };
+            if *at != 0 {
+                // SAFETY: au_close clears the link under this lock before it frees the instance,
+                // so while the lock is held here the instance is alive.
+                unsafe { (*(*at as *const Instance)).state_changed() };
+            }
+        }));
+    }
+    raw as *mut PlugInInterface
 }
 
 fn erase<F: Copy>(f: F) -> unsafe extern "C" fn() {
@@ -306,6 +324,10 @@ unsafe extern "C" fn au_open(this: *mut c_void, unit: AudioComponentInstance) ->
 }
 
 unsafe extern "C" fn au_close(this: *mut c_void) -> OSStatus {
+    // Waits for an extension's state_changed call under way, and stops later ones.
+    if let Ok(mut at) = inst(this).link.lock() {
+        *at = 0;
+    }
     drop(Box::from_raw(this as *mut Instance));
     NO_ERR
 }
@@ -385,6 +407,24 @@ impl Instance {
 
     fn rate(&self) -> f64 {
         f64::from_bits(self.sample_rate.load(Ordering::Relaxed))
+    }
+
+    /// Tells the host that the saved state changed: the class info and the present preset as
+    /// properties, and every parameter, since some hosts only mark a project changed for those.
+    unsafe fn state_changed(&self) {
+        self.notify(PROP_CLASS_INFO, SCOPE_GLOBAL, 0);
+        self.notify(PROP_PRESENT_PRESET, SCOPE_GLOBAL, 0);
+        let u = self.unit.load(Ordering::Relaxed);
+        if u.is_null() {
+            return;
+        }
+        for (pi, p) in self.params.iter().enumerate() {
+            let n = if p.info().scope == Scope::PerChannel { self.channel_count() } else { 1 };
+            for c in 0..n {
+                let ap = AudioUnitParameter { audio_unit: u, parameter_id: ((pi as u32) << 7) | c as u32, scope: SCOPE_GLOBAL, element: 0 };
+                AUParameterListenerNotify(null_mut(), null_mut(), &ap);
+            }
+        }
     }
 
     /// Tells every listener on a property that it changed.

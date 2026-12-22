@@ -53,6 +53,13 @@ pub trait Extension: Send + Sync {
         let _ = bytes;
         false
     }
+
+    /// The wrapper hands over a function that tells the host the saved state changed, so a host
+    /// that caches the state (Resolve does) reads it again. Call it after a change the host
+    /// didn't make, never on the audio thread.
+    fn attach(&self, state_changed: Box<dyn Fn() + Send + Sync>) {
+        let _ = state_changed;
+    }
 }
 
 pub trait Plugin: Send {

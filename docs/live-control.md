@@ -90,8 +90,17 @@ value is a number, a choice's name, or true and false. The `live_host` tool send
 
 When the host saves the project, Plugin Host saves the effect's codes and its whole state (its
 class info, as the effect gives it to any host). When the project opens, Plugin Host loads the
-effect again and restores that state. It writes each save and load to
-`~/Library/Logs/RUSE/plugin-host.log`.
+effect again and restores that state. After each change made over live control it tells the host
+the state changed, so a host that caches the state reads it again.
+
+Resolve 21 reads the state once, when the plugin is inserted, and restores only that copy and the
+parameter values. So Plugin Host also keeps the state in a file,
+`~/Library/Application Support/RUSE/plugin-host/<slot>.state`, named by its Slot parameter, a
+number each instance picks at random. The host saves Slot with the other values; when a project
+reopens and Slot comes back, Plugin Host loads the effect from that file. Leave Slot alone. A
+duplicated track shares its Slot, and so its file, until one of them is given a new effect.
+
+Each save and load goes to `~/Library/Logs/RUSE/plugin-host.log`.
 
 Build and install it with `zsh examples/plugin-host-au/bundle.sh`. It runs effects of up to
 8 channels, and won't load itself. Its own Bypass parameter passes the audio around the effect.

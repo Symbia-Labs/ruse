@@ -36,7 +36,18 @@ const LAYOUT: Layout = Layout {
     }],
 };
 
-const PARAMS: &[ParamInfo] = &[ParamInfo::toggle("bypass", "Bypass", false)];
+const PARAMS: &[ParamInfo] = &[
+    ParamInfo::toggle("bypass", "Bypass", false),
+    // Names this instance's state file. Every host saves parameter values, and some (Resolve)
+    // save little else, so the effect's state also lives in a file this number names.
+    ParamInfo {
+        description: "Names this instance's saved state. Leave it as it is.",
+        ..ParamInfo::knob("slot", "Slot", "", 0.0, MAX_SLOT, 0.0)
+    },
+];
+
+/// The largest whole number a 32-bit float holds exactly.
+const MAX_SLOT: f32 = 16_777_215.0;
 
 /// This plugin's own codes. It won't load itself.
 const OWN_CODES: &str = "aufx Phst Symb";
@@ -50,13 +61,66 @@ pub struct PluginHost {
 impl Default for PluginHost {
     fn default() -> Self {
         let slot = Arc::new(Slot::default());
-        PluginHost {
-            params: ParamSet::new(PARAMS),
-            control: Arc::new(Control {
-                slot: slot.clone(),
-                loaded: Mutex::new(None),
-            }),
-            slot,
+        let params = ParamSet::new(PARAMS);
+        params.at(1).set(new_slot_number() as f32);
+        let control = Arc::new(Control {
+            slot: slot.clone(),
+            loaded: Mutex::new(None),
+            params: params.clone(),
+            changed: Mutex::new(None),
+        });
+        let watched = Arc::downgrade(&control);
+        let _ = std::thread::Builder::new().name("plugin-host state".into()).spawn(move || watch(watched));
+        PluginHost { params, control, slot }
+    }
+}
+
+/// A number for a new instance's state file, from the clock and the process.
+fn new_slot_number() -> u32 {
+    let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
+    let mixed = (t as u64 ^ (std::process::id() as u64).rotate_left(32)).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+    ((mixed >> 40) as u32 & 0xFF_FFFF).max(1)
+}
+
+/// Where the state files live, beside the live-control instance files.
+fn state_dir() -> std::path::PathBuf {
+    let instances = ruse_core::remote::directory();
+    instances.parent().map(|p| p.join("plugin-host")).unwrap_or(instances)
+}
+
+fn state_file(slot: u32) -> std::path::PathBuf {
+    state_dir().join(format!("{slot}.state"))
+}
+
+/// Keeps the state file current and loads the effect a restored slot number names. Ends when the
+/// instance does. Not the audio thread.
+fn watch(control: std::sync::Weak<Control>) {
+    let mut seen = 0u32;
+    let mut written: Vec<u8> = Vec::new();
+    let mut tick = 0u32;
+    loop {
+        std::thread::sleep(std::time::Duration::from_millis(250));
+        let Some(c) = control.upgrade() else { return };
+        let slot = c.slot_number();
+        if slot != seen {
+            seen = slot;
+            written.clear();
+            if let Ok(bytes) = std::fs::read(state_file(slot)) {
+                if !bytes.is_empty() && bytes != c.snapshot() {
+                    let ok = c.restore(&bytes);
+                    log(&format!("slot {slot}: restored from its file: {ok}"));
+                    c.tell_host();
+                }
+                written = bytes;
+            }
+        }
+        tick += 1;
+        if tick.is_multiple_of(8) && c.unit().is_some() {
+            let now = c.snapshot();
+            if now != written {
+                c.persist(&now);
+                written = now;
+            }
         }
     }
 }
@@ -92,6 +156,8 @@ impl Plugin for PluginHost {
 struct Control {
     slot: Arc<Slot>,
     loaded: Mutex<Option<UnitInfo>>,
+    params: ParamSet,
+    changed: Mutex<Option<Box<dyn Fn() + Send + Sync>>>,
 }
 
 const STATE_MAGIC: &[u8; 4] = b"RHST";
@@ -114,6 +180,39 @@ impl Control {
         restored
     }
 
+    fn slot_number(&self) -> u32 {
+        self.params.at(1).get().round().clamp(0.0, MAX_SLOT) as u32
+    }
+
+    /// Writes the state to this instance's file.
+    fn persist(&self, bytes: &[u8]) {
+        let slot = self.slot_number();
+        if slot == 0 {
+            return;
+        }
+        let _ = std::fs::create_dir_all(state_dir());
+        if let Err(e) = std::fs::write(state_file(slot), bytes) {
+            log(&format!("slot {slot}: could not write its file: {e}"));
+        }
+    }
+
+    /// Tells the host the state changed, so a host that caches it reads it again.
+    fn tell_host(&self) {
+        let f = self.changed.lock().ok().and_then(|mut g| g.take());
+        if let Some(f) = f {
+            f();
+            if let Ok(mut g) = self.changed.lock() {
+                *g = Some(f);
+            }
+        }
+    }
+
+    /// After a change from outside the host: the file first, then the host.
+    fn changed_from_outside(&self) {
+        self.persist(&self.snapshot());
+        self.tell_host();
+    }
+
     fn unit(&self) -> Option<UnitInfo> {
         self.loaded.lock().ok().and_then(|l| l.clone())
     }
@@ -134,6 +233,7 @@ impl Control {
                 let info = host::find(query)?;
                 self.load(&info, None)?;
                 log(&format!("load {} ({})", info.name, info.codes()));
+                self.changed_from_outside();
                 Ok(Json::obj(vec![("loaded", self.loaded_json()), ("params", self.params_json())]))
             }
             "unload" => {
@@ -141,6 +241,7 @@ impl Control {
                 if let Ok(mut l) = self.loaded.lock() {
                     *l = None;
                 }
+                self.changed_from_outside();
                 Ok(Json::obj(vec![("loaded", Json::Null)]))
             }
             "loaded" => Ok(Json::obj(vec![("loaded", self.loaded_json())])),
@@ -157,6 +258,7 @@ impl Control {
                     return Err(format!("{} runs from {} to {}", p.name, p.min, p.max));
                 }
                 let v = self.slot.with(|h| h.set(p.id, value)).ok_or("nothing is loaded")??;
+                self.changed_from_outside();
                 Ok(Json::obj(vec![("param", param_json(&p, Some(v))), ("confirmed", Json::Bool((v - value).abs() <= 1e-4 * (1.0 + value.abs())))]))
             }
             _ => Err(String::new()),
@@ -208,10 +310,29 @@ impl Extension for Control {
         }
     }
 
-    /// The inner effect's codes and name, then its whole state.
     fn save(&self) -> Vec<u8> {
+        let out = self.snapshot();
+        log(&format!("save: slot {}, {}, {} bytes", self.slot_number(), self.unit().map(|u| u.name).unwrap_or("nothing loaded".into()), out.len()));
+        out
+    }
+
+    fn load(&self, bytes: &[u8]) -> bool {
+        let ok = self.restore(bytes);
+        log(&format!("load from the host: {} bytes: {ok}", bytes.len()));
+        ok
+    }
+
+    fn attach(&self, state_changed: Box<dyn Fn() + Send + Sync>) {
+        if let Ok(mut g) = self.changed.lock() {
+            *g = Some(state_changed);
+        }
+    }
+}
+
+impl Control {
+    /// The inner effect's codes and name, then its whole state. Empty with nothing loaded.
+    fn snapshot(&self) -> Vec<u8> {
         let Some(info) = self.unit() else {
-            log("save: nothing loaded");
             return Vec::new();
         };
         let state = self.slot.with(|h| h.state()).flatten().unwrap_or_default();
@@ -223,13 +344,11 @@ impl Extension for Control {
         }
         out.extend_from_slice(&(state.len() as u64).to_le_bytes());
         out.extend_from_slice(&state);
-        log(&format!("save: {} with {} bytes of state", info.name, state.len()));
         out
     }
 
-    fn load(&self, bytes: &[u8]) -> bool {
+    fn restore(&self, bytes: &[u8]) -> bool {
         let Some((codes, name, state)) = parse_state(bytes) else {
-            log("load: not a Plugin Host state");
             return false;
         };
         let mut parts = codes.split(' ');
@@ -246,7 +365,9 @@ impl Extension for Control {
         } else {
             self.load(&info, Some(state))
         };
-        log(&format!("load: {} ({codes}), {} bytes of state: {:?}", info.name, state.len(), result));
+        if let Err(e) = &result {
+            log(&format!("restore {} ({codes}): {e}", info.name));
+        }
         result.is_ok()
     }
 }
@@ -378,11 +499,28 @@ mod tests {
         assert!(l.iter().chain(r.iter()).all(|v| v.is_finite()));
 
         let saved = ext.save();
+        assert_eq!(std::fs::read(state_file(a.control.slot_number())).ok().as_deref(), Some(&saved[..]), "the state file follows each change");
         let b = PluginHost::default();
         let ext_b = b.extension().unwrap();
         assert!(ext_b.load(&saved));
         let got = ext_b.handle("inner_get", &Json::obj(vec![("param", id)])).unwrap();
         let v = got.get("param").and_then(|p| p.get("value")).and_then(Json::as_f64).unwrap();
         assert!((v + 7.0).abs() < 1e-3, "{}", got.compact());
+
+        // A host that keeps only parameter values: setting the slot number brings the effect back.
+        let c = PluginHost::default();
+        c.params().at(1).set(a.control.slot_number() as f32);
+        let ext_c = c.extension().unwrap();
+        let mut back = None;
+        for _ in 0..40 {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            let r = ext_c.handle("inner_get", &Json::obj(vec![("param", gain.get("id").unwrap().clone())])).unwrap();
+            if let Some(v) = r.get("param").and_then(|p| p.get("value")).and_then(Json::as_f64) {
+                back = Some(v);
+                break;
+            }
+        }
+        assert!((back.expect("the slot's file restored the effect") + 7.0).abs() < 1e-3);
+        let _ = std::fs::remove_file(state_file(a.control.slot_number()));
     }
 }
