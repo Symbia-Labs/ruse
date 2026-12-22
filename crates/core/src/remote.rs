@@ -335,7 +335,7 @@ impl Listed {
         let addr = std::net::SocketAddr::from(([127, 0, 0, 1], self.port));
         let mut s = TcpStream::connect_timeout(&addr, Duration::from_millis(500))
             .map_err(|e| format!("instance {} isn't answering: {e}", self.id))?;
-        s.set_read_timeout(Some(Duration::from_secs(2))).map_err(|e| e.to_string())?;
+        s.set_read_timeout(Some(Duration::from_secs(30))).map_err(|e| e.to_string())?;
         s.write_all(format!("{}\n", req.compact()).as_bytes()).map_err(|e| e.to_string())?;
         let mut line = String::new();
         BufReader::new(s).read_line(&mut line).map_err(|e| format!("no reply from instance {}: {e}", self.id))?;
