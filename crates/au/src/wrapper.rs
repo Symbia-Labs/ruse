@@ -414,6 +414,9 @@ impl Instance {
     unsafe fn state_changed(&self) {
         self.notify(PROP_CLASS_INFO, SCOPE_GLOBAL, 0);
         self.notify(PROP_PRESENT_PRESET, SCOPE_GLOBAL, 0);
+        // A plugin host's latency and tail follow the effect it runs.
+        self.notify(PROP_LATENCY, SCOPE_GLOBAL, 0);
+        self.notify(PROP_TAIL_TIME, SCOPE_GLOBAL, 0);
         let u = self.unit.load(Ordering::Relaxed);
         if u.is_null() {
             return;
@@ -914,8 +917,14 @@ unsafe fn write_property(w: &Instance, id: u32, scope: u32, element: u32, out: *
                 _ => 1u32,
             },
         ),
-        PROP_LATENCY => put(out, w.latency.load(Ordering::Relaxed) as f64 / w.rate()),
-        PROP_TAIL_TIME => put(out, w.tail.load(Ordering::Relaxed) as f64 / w.rate()),
+        PROP_LATENCY => {
+            let n = w.ext.as_ref().and_then(|e| e.latency_samples()).unwrap_or_else(|| w.latency.load(Ordering::Relaxed));
+            put(out, n as f64 / w.rate())
+        }
+        PROP_TAIL_TIME => {
+            let n = w.ext.as_ref().and_then(|e| e.tail_samples()).unwrap_or_else(|| w.tail.load(Ordering::Relaxed));
+            put(out, n as f64 / w.rate())
+        }
         PROP_SUPPORTED_NUM_CHANNELS => {
             for (i, info) in channel_infos(w).into_iter().enumerate() {
                 put((out as *mut AUChannelInfo).add(i) as *mut c_void, info);

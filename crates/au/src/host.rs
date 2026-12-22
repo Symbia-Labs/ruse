@@ -10,7 +10,7 @@ use crate::host_ui::Ui;
 use crate::sys::*;
 use std::ffi::{c_void, CStr};
 use std::ptr::{null, null_mut};
-use std::sync::atomic::{AtomicBool, AtomicPtr, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU32, Ordering};
 use std::sync::Mutex;
 
 /// The most channels a hosted unit runs with.
@@ -562,6 +562,9 @@ pub struct Slot {
     current: AtomicPtr<Hosted>,
     rendering: AtomicBool,
     control: Mutex<Setup>,
+    // The loaded unit's latency and tail in samples, kept for any thread, the audio thread included.
+    latency: AtomicU32,
+    tail: AtomicU32,
 }
 
 /// What the unit runs at, kept so a unit loaded later starts the same way.
@@ -582,11 +585,29 @@ impl Default for Slot {
                 channels: 2,
                 max_frames: 1024,
             }),
+            latency: AtomicU32::new(0),
+            tail: AtomicU32::new(0),
         }
     }
 }
 
 impl Slot {
+    /// The loaded unit's latency in samples at the current rate. Doesn't block.
+    pub fn latency_samples(&self) -> u32 {
+        self.latency.load(Ordering::Relaxed)
+    }
+
+    /// How long the loaded unit rings on, in samples. Doesn't block.
+    pub fn tail_samples(&self) -> u32 {
+        self.tail.load(Ordering::Relaxed)
+    }
+
+    fn measure(&self, unit: Option<&Hosted>, sample_rate: f64) {
+        let (l, t) = unit.map(|h| (h.latency_seconds(), h.tail_seconds())).unwrap_or((0.0, 0.0));
+        self.latency.store((l * sample_rate).round().min(u32::MAX as f64) as u32, Ordering::Relaxed);
+        self.tail.store((t * sample_rate).ceil().min(u32::MAX as f64) as u32, Ordering::Relaxed);
+    }
+
     /// Runs the loaded unit over the channels in place. Never blocks or allocates. False when
     /// nothing is loaded or the unit failed, which leaves the audio as it was.
     pub fn render(&self, channels: &mut [&mut [f32]]) -> bool {
@@ -610,10 +631,13 @@ impl Slot {
         };
         let p = self.current.load(Ordering::SeqCst);
         if p.is_null() {
+            self.measure(None, sample_rate);
             return Ok(());
         }
         // SAFETY: the lock keeps install away, and the caller keeps the render away.
-        unsafe { (*p).configure(sample_rate, channels, max_frames) }
+        let r = unsafe { (*p).configure(sample_rate, channels, max_frames) };
+        self.measure(Some(unsafe { &*p }), sample_rate);
+        r
     }
 
     /// Clears the loaded unit's tails. Call while the host isn't rendering.
@@ -634,9 +658,13 @@ impl Slot {
         let new = match unit {
             Some(mut h) => {
                 h.configure(setup.sample_rate, setup.channels, setup.max_frames)?;
+                self.measure(Some(&h), setup.sample_rate);
                 Box::into_raw(Box::new(h))
             }
-            None => null_mut(),
+            None => {
+                self.measure(None, setup.sample_rate);
+                null_mut()
+            }
         };
         let old = self.current.swap(new, Ordering::SeqCst);
         while self.rendering.load(Ordering::SeqCst) {

@@ -143,6 +143,14 @@ impl Plugin for PluginHost {
         self.slot.reset();
     }
 
+    fn latency_samples(&self) -> u32 {
+        self.slot.latency_samples()
+    }
+
+    fn tail_samples(&self) -> u32 {
+        self.slot.tail_samples()
+    }
+
     fn process(&mut self, channels: &mut [&mut [f32]], _ctx: &ProcessContext) {
         if self.params.at(0).get() < 0.5 {
             self.slot.render(channels);
@@ -262,7 +270,12 @@ impl Control {
                 self.changed_from_outside();
                 Ok(Json::obj(vec![("loaded", Json::Null)]))
             }
-            "loaded" => Ok(Json::obj(vec![("loaded", self.loaded_json()), ("window_open", Json::Bool(self.slot.with(|h| h.window_open()).unwrap_or(false)))])),
+            "loaded" => Ok(Json::obj(vec![
+                ("loaded", self.loaded_json()),
+                ("window_open", Json::Bool(self.slot.with(|h| h.window_open()).unwrap_or(false))),
+                ("latency_samples", Json::Num(self.slot.latency_samples() as f64)),
+                ("tail_samples", Json::Num(self.slot.tail_samples() as f64)),
+            ])),
             "show" => {
                 self.slot.with(|h| h.show_window()).ok_or("nothing is loaded")?;
                 Ok(Json::obj(vec![("loaded", self.loaded_json()), ("window", Json::str("opening"))]))
@@ -346,6 +359,14 @@ impl Extension for Control {
         let ok = self.restore(bytes);
         log(&format!("load from the host: {} bytes: {ok}", bytes.len()));
         ok
+    }
+
+    fn latency_samples(&self) -> Option<u32> {
+        Some(self.slot.latency_samples())
+    }
+
+    fn tail_samples(&self) -> Option<u32> {
+        Some(self.slot.tail_samples())
     }
 
     fn attach(&self, state_changed: Box<dyn Fn() + Send + Sync>) {

@@ -54,6 +54,17 @@ pub trait Extension: Send + Sync {
         false
     }
 
+    /// The latency and tail, in samples, as they are now, when they change outside the audio
+    /// thread (a plugin host loading a new effect). The wrapper reports these to the host in
+    /// place of the values it last read after a render. Any thread.
+    fn latency_samples(&self) -> Option<u32> {
+        None
+    }
+
+    fn tail_samples(&self) -> Option<u32> {
+        None
+    }
+
     /// The wrapper hands over a function that tells the host the saved state changed, so a host
     /// that caches the state (Resolve does) reads it again. Call it after a change the host
     /// didn't make, never on the audio thread.
