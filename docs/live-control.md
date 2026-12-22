@@ -83,6 +83,8 @@ parameter of that effect by name, in a host such as Resolve that gives no other 
 | `params` | `{"op":"params"}` | every parameter, with range, unit, choices and value |
 | `inner_get` | `{"op":"inner_get","param":"Gain 1"}` | one value |
 | `inner_set` | `{"op":"inner_set","param":"Gain 1","value":-3}` | the value read back, and `confirmed` |
+| `show` | `{"op":"show"}` | opens the effect's own window, in a window of its own beside the host |
+| `hide` | `{"op":"hide"}` | closes it |
 | `unload` | `{"op":"unload"}` | |
 
 A parameter is named by its id, its exact name, or the one name that contains the text. A

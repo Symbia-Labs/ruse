@@ -6,6 +6,7 @@
 //! The unsafe code that talks to the Audio Unit API stays here, in the format crate; a plugin uses
 //! the safe types.
 
+use crate::host_ui::Ui;
 use crate::sys::*;
 use std::ffi::{c_void, CStr};
 use std::ptr::{null, null_mut};
@@ -165,6 +166,7 @@ pub struct Hosted {
     sample_time: f64,
     max_frames: usize,
     ready: bool,
+    ui: std::sync::Arc<Ui>,
 }
 
 // The unit is used by one thread at a time: the audio thread renders, and the others reach it
@@ -219,6 +221,7 @@ impl Hosted {
                 return Err(format!("{} did not open (error {s})", info.codes()));
             }
             let info = component_info(c).unwrap_or_else(|| info.clone());
+            let title = info.name.clone();
             let mut h = Hosted {
                 unit,
                 info,
@@ -234,6 +237,7 @@ impl Hosted {
                 sample_time: 0.0,
                 max_frames: 0,
                 ready: false,
+                ui: Ui::new(unit, &title),
             };
             let cb = AURenderCallbackStruct {
                 input_proc: Some(pull_input),
@@ -249,6 +253,23 @@ impl Hosted {
 
     pub fn info(&self) -> &UnitInfo {
         &self.info
+    }
+
+    /// Opens the unit's own window (its Cocoa view, or Apple's generic one), or brings it to the
+    /// front. Returns at once: the window opens on the main thread, so a process without a running
+    /// main thread (a test) never shows it.
+    pub fn show_window(&self) {
+        self.ui.show();
+    }
+
+    /// Closes the unit's window. Returns at once.
+    pub fn hide_window(&self) {
+        self.ui.hide();
+    }
+
+    /// Whether the unit's window is on screen.
+    pub fn window_open(&self) -> bool {
+        self.ui.is_open()
     }
 
     /// Sets the sample rate, channels and largest block, then initializes the unit. Not while it renders.
@@ -506,6 +527,8 @@ impl Hosted {
 
 impl Drop for Hosted {
     fn drop(&mut self) {
+        // The window goes first, on the main thread, while the unit is still open.
+        self.ui.retire();
         // SAFETY: the unit is open and nothing renders it any more (see Slot::install).
         unsafe {
             if self.ready {
@@ -619,11 +642,13 @@ impl Slot {
         while self.rendering.load(Ordering::SeqCst) {
             std::thread::sleep(std::time::Duration::from_micros(200));
         }
+        // Dropped after the lock, since closing its window waits on the main thread, which may be
+        // waiting on this lock in a host call.
+        drop(setup);
         if !old.is_null() {
-            // SAFETY: old came from Box::into_raw above, and no render holds it any more.
+            // SAFETY: old came from Box::into_raw above; it is out of the slot, and no render holds it.
             drop(unsafe { Box::from_raw(old) });
         }
-        drop(setup);
         Ok(())
     }
 

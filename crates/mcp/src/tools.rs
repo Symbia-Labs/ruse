@@ -95,9 +95,9 @@ const TOOLS: &str = r#"[
 "instance":{"type":"string"},
 "label":{"type":"string"}
 },"required":["instance","label"]}},
-{"name":"live_host","description":"Drive a running Plugin Host instance, which runs another Audio Unit inside it: list installed effects (units), load one (load), see what is loaded (loaded), list its parameters with values (params), read one (inner_get) or set one by name or id (inner_set, read back with confirmed), or empty it (unload). The host saves the loaded effect and its whole state with the project.","inputSchema":{"type":"object","properties":{
+{"name":"live_host","description":"Drive a running Plugin Host instance, which runs another Audio Unit inside it: list installed effects (units), load one (load), see what is loaded (loaded), list its parameters with values (params), read one (inner_get) or set one by name or id (inner_set, read back with confirmed), open or close the effect's own window beside the host (show, hide), or empty it (unload). The host saves the loaded effect and its whole state with the project.","inputSchema":{"type":"object","properties":{
 "instance":{"type":"string","description":"The Plugin Host instance: id, label or 'plugin-host'."},
-"op":{"type":"string","enum":["units","load","unload","loaded","params","inner_get","inner_set"]},
+"op":{"type":"string","enum":["units","load","unload","loaded","params","inner_get","inner_set","show","hide"]},
 "unit":{"type":"string","description":"For load: an effect's name, such as 'AUNBandEQ', or its codes, such as 'aufx nbeq appl'."},
 "match":{"type":"string","description":"For units: only names that contain this."},
 "param":{"description":"For inner_get and inner_set: the parameter's name or id."},

@@ -12,6 +12,8 @@
 //! | `units` | `{"op":"units","match":"eq"}` | installed effects |
 //! | `load` | `{"op":"load","unit":"AUNBandEQ"}` | the loaded effect and its parameters |
 //! | `unload` | `{"op":"unload"}` | |
+//! | `show` | `{"op":"show"}` | opens the effect's own window beside the host |
+//! | `hide` | `{"op":"hide"}` | closes it |
 //! | `loaded` | `{"op":"loaded"}` | the loaded effect, or null |
 //! | `params` | `{"op":"params"}` | each parameter with its value |
 //! | `inner_get` | `{"op":"inner_get","param":"Gain 1"}` | the value |
@@ -260,7 +262,15 @@ impl Control {
                 self.changed_from_outside();
                 Ok(Json::obj(vec![("loaded", Json::Null)]))
             }
-            "loaded" => Ok(Json::obj(vec![("loaded", self.loaded_json())])),
+            "loaded" => Ok(Json::obj(vec![("loaded", self.loaded_json()), ("window_open", Json::Bool(self.slot.with(|h| h.window_open()).unwrap_or(false)))])),
+            "show" => {
+                self.slot.with(|h| h.show_window()).ok_or("nothing is loaded")?;
+                Ok(Json::obj(vec![("loaded", self.loaded_json()), ("window", Json::str("opening"))]))
+            }
+            "hide" => {
+                self.slot.with(|h| h.hide_window()).ok_or("nothing is loaded")?;
+                Ok(Json::obj(vec![("window", Json::str("closing"))]))
+            }
             "params" => Ok(Json::obj(vec![("loaded", self.loaded_json()), ("params", self.params_json())])),
             "inner_get" => {
                 let p = self.param(req)?;
