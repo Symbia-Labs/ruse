@@ -16,6 +16,10 @@
 | `describe` | Returns the plugin's parameter description as JSON |
 | `package_plugin` | Builds CLAP and Audio Unit bundles, checks them, and installs them when asked. See [packaging.md](packaging.md) |
 | `list_plugins` | Lists the plugins in the workspace and its examples |
+| `live_instances` | Lists the RUSE plugins running in hosts on this Mac right now. See [live-control.md](live-control.md) |
+| `live_get` | Reads a running instance's parameters and their values |
+| `live_set` | Sets a running instance's parameters while it plays, and reads them back |
+| `live_label` | Names a running instance, such as after its track, so the other live tools find it by that name |
 
 The agent never writes a parameter declaration or glue code. RUSE generates both from the plugin's `manifest.json`. Most plugins need no code at all, because their signal path is a [graph](graph-format.md) of [blocks](blocks.md). For the rest, the agent writes `dsp.rs`, where each parameter arrives through an accessor such as `p.drive()`.
 

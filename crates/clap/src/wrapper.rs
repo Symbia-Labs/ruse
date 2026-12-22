@@ -11,6 +11,7 @@ use crate::abi::*;
 use ruse_core::{
     Channels, Kind, Layout, ParamInfo as RuseParamInfo, ParamSet, Plugin as RusePlugin, ProcessContext, Scope, Setup,
 };
+use ruse_core::remote::{Identity, Remote};
 use std::cell::UnsafeCell;
 use std::ffi::{c_char, c_void, CStr, CString};
 use std::mem::size_of;
@@ -143,7 +144,7 @@ pub unsafe fn create_plugin<P: RusePlugin + Default + 'static>(
         return null();
     }
     let inner: Box<dyn Inner> = Box::new(P::default());
-    Wrapper::create(reg.descriptor(), host, inner)
+    Wrapper::create(reg.descriptor(), host, inner, reg.cfg.id)
 }
 
 /// What the wrapper needs from a plugin, with the plugin's own type erased.
@@ -214,6 +215,9 @@ struct Wrapper {
     dirty: AtomicBool,
     host_params: AtomicPtr<HostParams>,
     host_latency: AtomicPtr<HostLatency>,
+    /// The listener that lets an agent set this instance's parameters from outside the
+    /// host (ruse_core::remote). Dropped with the wrapper, which stops it.
+    _remote: Option<Remote>,
 }
 
 // The raw pointers are the host's, valid for the plugin's life. The UnsafeCells follow the thread rules above.
@@ -225,7 +229,7 @@ unsafe fn wrapper<'a>(plugin: *const Plugin) -> &'a Wrapper {
 }
 
 impl Wrapper {
-    unsafe fn create(desc: *const PluginDescriptor, host: *const Host, inner: Box<dyn Inner>) -> *const Plugin {
+    unsafe fn create(desc: *const PluginDescriptor, host: *const Host, inner: Box<dyn Inner>, id: &str) -> *const Plugin {
         let layout = inner.layout();
         let (min, max) = bounds(&layout);
         let channels = if (min..=max).contains(&2) { 2 } else { min };
@@ -233,6 +237,7 @@ impl Wrapper {
         params.set_channels(channels as usize);
         let latency = inner.latency();
         let tail = inner.tail();
+        let remote = Remote::start(params.clone(), Identity { plugin: id.to_string(), format: "clap" });
         let w = Box::new(Wrapper {
             clap: Plugin {
                 desc,
@@ -265,6 +270,7 @@ impl Wrapper {
             dirty: AtomicBool::new(false),
             host_params: AtomicPtr::new(null_mut()),
             host_latency: AtomicPtr::new(null_mut()),
+            _remote: remote,
         });
         let raw = Box::into_raw(w);
         (*raw).clap.plugin_data = raw as *mut c_void;

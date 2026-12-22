@@ -81,7 +81,20 @@ const TOOLS: &str = r#"[
 "name":{"type":"string"},
 "channels":{"type":"integer","description":"Channel count to describe. Defaults to 2."},
 "settings":{"type":"object","description":"Parameter values to apply first."}
-},"required":["name"]}}
+},"required":["name"]}},
+{"name":"live_instances","description":"List the RUSE plugins running in hosts on this Mac right now (Resolve, a DAW), each with its id, plugin, host, process and label. Each running instance can be read and set from here while it plays, which reaches plugins in hosts that offer no API for their parameters. Read-only.","inputSchema":{"type":"object","properties":{}}},
+{"name":"live_get","description":"Read a running instance's parameters with their current values, units and ranges.","inputSchema":{"type":"object","properties":{
+"instance":{"type":"string","description":"An id from live_instances, a label, or a plugin's name when only one of it is running."}
+},"required":["instance"]}},
+{"name":"live_set","description":"Set parameters of a running instance while it plays: knobs in their units, choices by name or index, toggles as true or false. The host saves them with its project as usual. Returns every value read back from the instance.","inputSchema":{"type":"object","properties":{
+"instance":{"type":"string","description":"An id from live_instances, a label, or a plugin's name when only one of it is running."},
+"values":{"type":"object","description":"Parameter id to value, such as {\"low_gain\": -3, \"low_freq\": 120}."},
+"channel":{"type":"integer","description":"Write one channel of per-channel parameters, from 0. Omit to write every channel."}
+},"required":["instance","values"]}},
+{"name":"live_label","description":"Name a running instance, for example after the track it's on, so live_get and live_set can find it by that name.","inputSchema":{"type":"object","properties":{
+"instance":{"type":"string"},
+"label":{"type":"string"}
+},"required":["instance","label"]}}
 ]"#;
 
 pub fn definitions() -> Json {
@@ -1064,8 +1077,27 @@ pub fn call(ctx: &Ctx, tool: &str, args: &Json) -> Result<String, String> {
         "package_plugin" => package_plugin(ctx, args),
         "render" => render_plugin(ctx, args),
         "describe" => describe_plugin(ctx, args),
+        "live_instances" => Ok(Json::Arr(ruse_core::remote::instances().iter().map(|l| l.json()).collect()).pretty()),
+        "live_get" | "live_set" | "live_label" => live(tool, args),
         other => Err(format!("there is no tool named '{}'", other)),
     }
+}
+
+/// One request to a running instance: live_get, live_set or live_label.
+fn live(tool: &str, args: &Json) -> Result<String, String> {
+    let which = args.get("instance").and_then(Json::as_str).ok_or("instance is required")?;
+    let inst = ruse_core::remote::find(which)?;
+    let mut req = vec![("op".to_string(), Json::str(tool.trim_start_matches("live_")))];
+    for k in ["values", "channel", "label"] {
+        if let Some(v) = args.get(k) {
+            req.push((k.to_string(), v.clone()));
+        }
+    }
+    let reply = inst.request(Json::Obj(req))?;
+    if reply.get("ok").and_then(Json::as_bool) != Some(true) && reply.get("errors").is_none() {
+        return Err(reply.get("error").and_then(Json::as_str).unwrap_or("the instance refused the request").to_string());
+    }
+    Ok(reply.pretty())
 }
 
 #[cfg(test)]
@@ -1091,7 +1123,11 @@ mod tests {
                 "check",
                 "package_plugin",
                 "render",
-                "describe"
+                "describe",
+                "live_instances",
+                "live_get",
+                "live_set",
+                "live_label"
             ]
         );
         for t in list {

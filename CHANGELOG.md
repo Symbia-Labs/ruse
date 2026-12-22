@@ -2,6 +2,12 @@
 
 Each release lists what changed for people building plugins with RUSE. A change that needs work on your side, such as a renamed block argument or a new manifest format, is marked **Breaking** and says what to do.
 
+## Unreleased
+
+### Framework
+
+- Live control. Each running instance of a RUSE plugin, AU or CLAP, listens on its own port on 127.0.0.1 and lists itself in `~/Library/Application Support/RUSE/instances/`, so an agent can read and set its parameters while it plays, in hosts that give no other way in (DaVinci Resolve's Fairlight page has no API for plugin parameters). Four new tools: `live_instances`, `live_get`, `live_set` and `live_label`. Writes go through the same control-side path as the host's, never the audio thread. The file is readable only by you and every request carries its token. `RUSE_REMOTE=0` in the host's environment turns it off. See [docs/live-control.md](docs/live-control.md). Plugins pick it up when they are packaged again.
+
 ## 0.2.0 (2026-10-19)
 
 Six new blocks, six new kinds of node with subgraphs among them, sidechain input in both wrappers and six new examples. A graph can now split the signal into bands, oversample a shaper, run a filter inside a feedback loop, follow the level of any point in the graph, and generate tones and noise.

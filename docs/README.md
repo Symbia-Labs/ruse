@@ -8,6 +8,7 @@
 | [Blocks](blocks.md) | Every block with its arguments, ranges and defaults |
 | [Gates](gates.md) | The seven checks every plugin must pass, and what they do not cover |
 | [Packaging](packaging.md) | Building CLAP and Audio Unit bundles, installing them, and sharing a plugin |
+| [Live control](live-control.md) | Reading and setting a plugin's parameters while it runs in a host, from an agent |
 | [Examples](examples.md) | The plugins RUSE ships, and things to ask an agent about each |
 | [Architecture](architecture.md) | The crates, the plugin contract, the graph runtime and the format wrappers |
 

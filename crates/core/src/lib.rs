@@ -4,6 +4,7 @@ pub mod json;
 pub mod layout;
 pub mod param;
 pub mod plugin;
+pub mod remote;
 pub mod state;
 pub mod value;
 
