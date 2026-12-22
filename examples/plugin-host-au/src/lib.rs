@@ -190,8 +190,24 @@ impl Control {
         if slot == 0 {
             return;
         }
-        let _ = std::fs::create_dir_all(state_dir());
-        if let Err(e) = std::fs::write(state_file(slot), bytes) {
+        // Only you can read or write it, like the live-control files: what it names loads into the host.
+        use std::io::Write;
+        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+        let dir = state_dir();
+        let _ = std::fs::create_dir_all(&dir);
+        let _ = std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700));
+        let path = state_file(slot);
+        let written = std::fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .mode(0o600)
+            .open(&path)
+            .and_then(|mut f| {
+                f.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+                f.write_all(bytes)
+            });
+        if let Err(e) = written {
             log(&format!("slot {slot}: could not write its file: {e}"));
         }
     }
@@ -500,6 +516,11 @@ mod tests {
 
         let saved = ext.save();
         assert_eq!(std::fs::read(state_file(a.control.slot_number())).ok().as_deref(), Some(&saved[..]), "the state file follows each change");
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(state_file(a.control.slot_number())).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o600, "only the owner reads the state file");
+        }
         let b = PluginHost::default();
         let ext_b = b.extension().unwrap();
         assert!(ext_b.load(&saved));
