@@ -6,7 +6,7 @@ Each release lists what changed for people building plugins with RUSE. A change 
 
 ### Framework
 
-- Live control. Each running instance of a RUSE plugin, AU or CLAP, listens on its own port on 127.0.0.1 and lists itself in `~/Library/Application Support/RUSE/instances/`, so an agent can read and set its parameters while it plays, in hosts that give no other way in (DaVinci Resolve's Fairlight page has no API for plugin parameters). Four new tools: `live_instances`, `live_get`, `live_set` and `live_label`. Writes go through the same control-side path as the host's, never the audio thread. The file is readable only by you and every request carries its token. `RUSE_REMOTE=0` in the host's environment turns it off. See [docs/live-control.md](docs/live-control.md). Plugins pick it up when they are packaged again.
+- Live control. Each running instance of a RUSE plugin, AU or CLAP, listens on its own port on 127.0.0.1 and lists itself in `~/Library/Application Support/RUSE/instances/`, so an agent can read and set its parameters while it plays, in hosts that give no other way in (DaVinci Resolve's Fairlight page has no API for plugin parameters). Four new tools: `live_instances`, `live_get`, `live_set` and `live_label`. Writes go through the same control-side path as the host's, never the audio thread, and both formats tell the host about each write so its copy matches the plugin's. The file is readable only by you and every request carries its token. `RUSE_REMOTE=0` in the host's environment turns it off. See [docs/live-control.md](docs/live-control.md). Plugins pick it up when they are packaged again.
 
 ## 0.2.0 (2026-10-19)
 

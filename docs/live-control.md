@@ -22,8 +22,12 @@ thread.
 After each write the Audio Unit tells the host the parameter changed
 (`AUParameterListenerNotify`), as a plugin's own window would. That matters: DaVinci
 Resolve 21.1.2 saves the values it was told about, not the plugin's, so without it a
-value set from outside played but was gone when the project was reopened. The CLAP
-wrapper doesn't tell its host yet.
+value set from outside played but was gone when the project was reopened.
+
+The CLAP plugin calls the host's `request_flush` after each write, then sends the new
+value as a parameter event in its next `process` or `flush`, the two places CLAP takes a
+plugin's own changes. This is tested against a host written for the tests, not yet in a
+CLAP host such as REAPER or Bitwig.
 
 ## Tools
 

@@ -192,7 +192,11 @@ unsafe extern "C" fn host_rescan(_host: *const Host, _flags: u32) {
 
 unsafe extern "C" fn host_clear(_host: *const Host, _id: u32, _flags: u32) {}
 
-unsafe extern "C" fn host_flush(_host: *const Host) {}
+static FLUSH_REQUESTS: AtomicU32 = AtomicU32::new(0);
+
+unsafe extern "C" fn host_flush(_host: *const Host) {
+    FLUSH_REQUESTS.fetch_add(1, Ordering::Relaxed);
+}
 
 static HOST_LATENCY: HostLatency = HostLatency { changed: host_changed };
 static HOST_PARAMS: HostParams = HostParams {
@@ -898,5 +902,114 @@ fn a_change_of_latency_reaches_the_host_on_its_main_thread() {
         assert_eq!(LATENCY_CHANGED.load(Ordering::Relaxed), changed + 1, "announced once");
         PROBE_LATENCY.store(0, Ordering::Relaxed);
         ((*plugin).destroy)(plugin);
+    }
+}
+
+// Live control: a value written from outside the host reaches the host.
+
+static REMOTE_CONFIG: ruse_clap::Config = ruse_clap::Config {
+    id: "test.ruse.remote",
+    name: "Remote",
+    vendor: "RUSE tests",
+    url: "",
+    version: "0.0.1",
+    description: "Set from outside its host.",
+    features: &["audio-effect"],
+};
+static REMOTE_REGISTRY: ruse_clap::Registry = ruse_clap::Registry::new(&REMOTE_CONFIG);
+
+/// What the plugin sent its host, up to `room` events. Reserved up front, so recording never allocates.
+struct Sent {
+    items: Vec<(u32, f64)>,
+    room: usize,
+}
+
+unsafe extern "C" fn sent_push(list: *const OutputEvents, event: *const EventHeader) -> bool {
+    let sent = &mut *((*list).ctx as *mut Sent);
+    if sent.items.len() >= sent.room {
+        return false;
+    }
+    assert_eq!((*event).type_, EVENT_PARAM_VALUE);
+    assert_eq!((*event).size as usize, size_of::<EventParamValue>());
+    let e = &*(event as *const EventParamValue);
+    sent.items.push((e.param_id, e.value));
+    true
+}
+
+#[test]
+fn a_value_set_from_outside_the_host_is_sent_to_the_host() {
+    use ruse_core::remote::instances;
+    use ruse_core::value::parse;
+    unsafe {
+        let dir = std::env::temp_dir().join(format!("ruse-clap-remote-{}", std::process::id()));
+        std::env::set_var("RUSE_INSTANCES", &dir);
+        let host = test_host();
+        let id = CString::new("test.ruse.remote").unwrap();
+        let plugin = ruse_clap::wrapper::create_plugin::<Probe>(&REMOTE_REGISTRY, &host, id.as_ptr());
+        assert!(!plugin.is_null());
+        let live = instances().into_iter().find(|l| l.plugin == "test.ruse.remote").expect("listed");
+        let set = |json: &str| {
+            let reply = live.request(parse(json).unwrap()).unwrap();
+            assert_eq!(reply.get("ok").and_then(|v| v.as_bool()), Some(true), "{}", reply.compact());
+        };
+        let asked = || FLUSH_REQUESTS.load(Ordering::Relaxed);
+
+        // Before init the host can't be called. The value waits, and init asks for it to be collected.
+        set(r#"{"op":"set","values":{"trim":3},"channel":1}"#);
+        assert_eq!(asked(), 0);
+        assert!(((*plugin).init)(plugin));
+        assert_eq!(asked(), 1);
+
+        let params: &PluginParams = ext(plugin, EXT_PARAMS);
+        let (_k, none) = no_events();
+        let mut sent = Sent { items: Vec::with_capacity(16), room: 16 };
+        let list = OutputEvents { ctx: &mut sent as *mut Sent as *mut c_void, try_push: sent_push };
+        (params.flush)(plugin, &none, &list);
+        assert_eq!(std::mem::take(&mut (*(list.ctx as *mut Sent)).items), [(1, 3.0)]);
+
+        // While processing: both channels, once each, with no allocation on the audio thread.
+        (*(list.ctx as *mut Sent)).items.reserve(16);
+        assert!(((*plugin).activate)(plugin, 48000.0, 1, 256));
+        set(r#"{"op":"set","values":{"trim":-6}}"#);
+        assert_eq!(asked(), 2);
+        let mut buf = Buffers::new(2, 64, 0.5);
+        let mut out = buf.audio();
+        let mut run = |events: *const OutputEvents| {
+            let p = Process {
+                steady_time: -1,
+                frames_count: 64,
+                transport: null(),
+                audio_inputs: null(),
+                audio_outputs: &mut out,
+                audio_inputs_count: 0,
+                audio_outputs_count: 1,
+                in_events: &none,
+                out_events: events,
+            };
+            let before = count();
+            assert_eq!(((*plugin).process)(plugin, &p), PROCESS_CONTINUE);
+            assert_eq!(count() - before, 0, "reporting a change allocated");
+        };
+        // A block without an output list keeps the values for the next one.
+        run(null());
+        run(&list);
+        run(&list);
+        let got = &mut *(list.ctx as *mut Sent);
+        assert_eq!(got.items, [(0, -6.0), (1, -6.0)], "sent once");
+
+        // A host with room for one event gets the other in the next block.
+        got.items.clear();
+        got.room = 1;
+        set(r#"{"op":"set","values":{"trim":2}}"#);
+        run(&list);
+        assert_eq!((*(list.ctx as *mut Sent)).items, [(0, 2.0)]);
+        (*(list.ctx as *mut Sent)).room = 16;
+        run(&list);
+        assert_eq!((*(list.ctx as *mut Sent)).items, [(0, 2.0), (1, 2.0)]);
+
+        ((*plugin).deactivate)(plugin);
+        ((*plugin).destroy)(plugin);
+        assert!(!instances().iter().any(|l| l.plugin == "test.ruse.remote"), "the listener goes with the plugin");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

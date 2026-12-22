@@ -11,14 +11,14 @@ use crate::abi::*;
 use ruse_core::{
     Channels, Kind, Layout, ParamInfo as RuseParamInfo, ParamSet, Plugin as RusePlugin, ProcessContext, Scope, Setup,
 };
-use ruse_core::remote::{Identity, Remote};
+use ruse_core::remote::{Identity, OnSet, Remote};
 use std::cell::UnsafeCell;
 use std::ffi::{c_char, c_void, CStr, CString};
 use std::mem::size_of;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::ptr::{null, null_mut};
 use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU32, AtomicU64, Ordering};
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 
 /// The most channels a wrapped plugin can have.
 const MAX_CHANNELS: usize = 64;
@@ -191,6 +191,48 @@ fn bounds(layout: &Layout) -> (u32, u32) {
     }
 }
 
+/// The host's side of the wrapper, shared with the live-control listener. It keeps the values written from
+/// outside the host that the host hasn't been told about yet.
+struct HostLink {
+    host: *const Host,
+    /// The host's parameter extension. Null until `init`, before which a plugin may not call its host.
+    params: AtomicPtr<HostParams>,
+    /// One word for each parameter, with a bit set for each channel the host has to hear about.
+    changed: Vec<AtomicU64>,
+    any_changed: AtomicBool,
+}
+
+// The host's pointers are valid for the plugin's life, and the listener's thread ends before the plugin does.
+// `request_flush`, the only call made from that thread, is safe from any thread but the audio thread.
+unsafe impl Send for HostLink {}
+unsafe impl Sync for HostLink {}
+
+impl HostLink {
+    /// Asks the host to call `process` or `flush`, where `report_changes` hands it the new values.
+    unsafe fn request_flush(&self) {
+        let ext = self.params.load(Ordering::Acquire);
+        if !ext.is_null() && !self.host.is_null() {
+            ((*ext).request_flush)(self.host);
+        }
+    }
+}
+
+/// After a value is written from outside the host, tell the host, the way a plugin's own window would, so the
+/// host's copy matches the plugin's.
+fn host_notifier(link: Arc<HostLink>, params: ParamSet) -> OnSet {
+    Box::new(move |pi, ch| {
+        let bits = match (params.at(pi).info().scope, ch) {
+            (Scope::Global, _) => 1,
+            (Scope::PerChannel, Some(c)) => 1u64 << c,
+            (Scope::PerChannel, None) => u64::MAX >> (64 - params.channels().clamp(1, MAX_CHANNELS)),
+        };
+        link.changed[pi].fetch_or(bits, Ordering::Release);
+        link.any_changed.store(true, Ordering::Release);
+        // SAFETY: called on the listener's thread, which the wrapper joins before the host's pointers go.
+        unsafe { link.request_flush() };
+    })
+}
+
 #[repr(C)]
 struct Wrapper {
     // First, so a pointer to the wrapper is also a pointer to the CLAP plugin.
@@ -213,7 +255,7 @@ struct Wrapper {
     announced_latency: AtomicU32,
     tail: AtomicU32,
     dirty: AtomicBool,
-    host_params: AtomicPtr<HostParams>,
+    link: Arc<HostLink>,
     host_latency: AtomicPtr<HostLatency>,
     /// The listener that lets an agent set this instance's parameters from outside the
     /// host (ruse_core::remote). Dropped with the wrapper, which stops it.
@@ -237,7 +279,14 @@ impl Wrapper {
         params.set_channels(channels as usize);
         let latency = inner.latency();
         let tail = inner.tail();
-        let remote = Remote::start(params.clone(), Identity { plugin: id.to_string(), format: "clap" });
+        let link = Arc::new(HostLink {
+            host,
+            params: AtomicPtr::new(null_mut()),
+            changed: params.iter().map(|_| AtomicU64::new(0)).collect(),
+            any_changed: AtomicBool::new(false),
+        });
+        let notifier = host_notifier(link.clone(), params.clone());
+        let remote = Remote::start_with(params.clone(), Identity { plugin: id.to_string(), format: "clap" }, Some(notifier));
         let w = Box::new(Wrapper {
             clap: Plugin {
                 desc,
@@ -268,7 +317,7 @@ impl Wrapper {
             announced_latency: AtomicU32::new(latency),
             tail: AtomicU32::new(tail),
             dirty: AtomicBool::new(false),
-            host_params: AtomicPtr::new(null_mut()),
+            link,
             host_latency: AtomicPtr::new(null_mut()),
             _remote: remote,
         });
@@ -385,14 +434,61 @@ impl Wrapper {
         }
         changed
     }
+
+    /// Sends the host the current value of every parameter written from outside it since the last call. Runs in
+    /// `process` and `flush`, the two places CLAP takes a plugin's own changes, and never allocates. A value the
+    /// host has no room for stays marked for the next call.
+    unsafe fn report_changes(&self, events: *const OutputEvents) {
+        if events.is_null() || !self.link.any_changed.swap(false, Ordering::AcqRel) {
+            return;
+        }
+        for (pi, word) in self.link.changed.iter().enumerate() {
+            let mut bits = word.swap(0, Ordering::AcqRel);
+            let p = self.params.at(pi);
+            while bits != 0 {
+                let ch = bits.trailing_zeros();
+                let value = match p.info().scope {
+                    Scope::Global => p.get(),
+                    Scope::PerChannel => p.get_ch(ch as usize),
+                };
+                let event = EventParamValue {
+                    header: EventHeader {
+                        size: size_of::<EventParamValue>() as u32,
+                        time: 0,
+                        space_id: EVENT_SPACE_CORE,
+                        type_: EVENT_PARAM_VALUE,
+                        flags: 0,
+                    },
+                    param_id: ((pi as u32) << 7) | ch,
+                    cookie: null_mut(),
+                    note_id: -1,
+                    port_index: -1,
+                    channel: -1,
+                    key: -1,
+                    value: value as f64,
+                };
+                if !((*events).try_push)(events, &event.header) {
+                    word.fetch_or(bits, Ordering::Release);
+                    self.link.any_changed.store(true, Ordering::Release);
+                    return;
+                }
+                bits &= bits - 1;
+            }
+        }
+    }
 }
 
 unsafe extern "C" fn plugin_init(plugin: *const Plugin) -> bool {
     let w = wrapper(plugin);
     if !w.host.is_null() {
         let host = &*w.host;
-        w.host_params
-            .store((host.get_extension)(w.host, EXT_PARAMS.as_ptr() as *const c_char) as *mut HostParams, Ordering::Relaxed);
+        w.link
+            .params
+            .store((host.get_extension)(w.host, EXT_PARAMS.as_ptr() as *const c_char) as *mut HostParams, Ordering::Release);
+        // A value written before now had no host to ask.
+        if w.link.any_changed.load(Ordering::Acquire) {
+            w.link.request_flush();
+        }
         w.host_latency.store(
             (host.get_extension)(w.host, EXT_LATENCY.as_ptr() as *const c_char) as *mut HostLatency,
             Ordering::Relaxed,
@@ -450,6 +546,7 @@ unsafe fn process_block(w: &Wrapper, pr: &Process) -> i32 {
     if w.apply_events(pr.in_events) {
         w.mark_dirty();
     }
+    w.report_changes(pr.out_events);
     let frames = pr.frames_count as usize;
     if frames == 0 {
         return PROCESS_CONTINUE;
@@ -666,7 +763,7 @@ unsafe extern "C" fn configurable_apply(plugin: *const Plugin, requests: *const 
     };
     w.channels.store(n, Ordering::Relaxed);
     w.params.set_channels(n as usize);
-    let ext = w.host_params.load(Ordering::Relaxed);
+    let ext = w.link.params.load(Ordering::Relaxed);
     if !ext.is_null() && !w.host.is_null() {
         ((*ext).rescan)(w.host, PARAM_RESCAN_ALL);
     }
@@ -808,7 +905,7 @@ unsafe extern "C" fn params_text_to_value(plugin: *const Plugin, id: ClapId, tex
     }
 }
 
-unsafe extern "C" fn params_flush(plugin: *const Plugin, in_events: *const InputEvents, _out_events: *const OutputEvents) {
+unsafe extern "C" fn params_flush(plugin: *const Plugin, in_events: *const InputEvents, out_events: *const OutputEvents) {
     let w = wrapper(plugin);
     if w.apply_events(in_events) {
         if w.active.load(Ordering::Acquire) {
@@ -817,6 +914,7 @@ unsafe extern "C" fn params_flush(plugin: *const Plugin, in_events: *const Input
             w.params.notify();
         }
     }
+    w.report_changes(out_events);
 }
 
 // State: a short header and every value of every parameter, so a saved project restores exactly.
@@ -872,7 +970,7 @@ unsafe extern "C" fn state_load(plugin: *const Plugin, stream: *const IStream) -
         return false;
     }
     // The values changed under the host, so it has to read them again.
-    let ext = w.host_params.load(Ordering::Relaxed);
+    let ext = w.link.params.load(Ordering::Relaxed);
     if !ext.is_null() && !w.host.is_null() {
         ((*ext).rescan)(w.host, PARAM_RESCAN_VALUES);
     }
