@@ -1,0 +1,5 @@
+# The one place this repo names its Rust version. rustup reads it on the Macs and in CI.
+[toolchain]
+channel = "1.97.0"
+profile = "minimal"
+components = ["clippy"]
