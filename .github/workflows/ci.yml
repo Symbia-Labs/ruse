@@ -6,6 +6,9 @@ on:
   pull_request:
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
@@ -14,15 +17,16 @@ jobs:
   # The README's quick start on a clean runner: install ruse-mcp, make a workspace, and build,
   # check, render and package plugins there, the way a new user would.
   quick-start:
-    runs-on: macos-latest
+    runs-on: macos-15
     timeout-minutes: 40
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
 
-      - uses: dtolnay/rust-toolchain@stable
+      - name: Install the pinned Rust
+        run: rustup toolchain install
 
       - name: Install ruse-mcp
-        run: cargo install --path crates/mcp
+        run: cargo install --locked --path crates/mcp
 
       - name: Make a workspace
         run: ruse-mcp new "$RUNNER_TEMP/my-plugins"
@@ -49,26 +53,25 @@ jobs:
           ruse-mcp call package_plugin '{"name":"tilt","vendor":"Quick Start","formats":["au","clap"],"install":true}'
 
   macos:
-    runs-on: macos-latest
+    runs-on: macos-15
     timeout-minutes: 40
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
 
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          components: clippy
+      - name: Install the pinned Rust
+        run: rustup toolchain install
 
       - uses: Swatinem/rust-cache@v2
 
       # Every example has a gates test, so this also runs the seven gates on each one.
       - name: Test
-        run: cargo test --workspace
+        run: cargo test --locked --workspace
 
       - name: Clippy
-        run: cargo clippy --workspace --all-targets -- -D warnings
+        run: cargo clippy --locked --workspace --all-targets -- -D warnings
 
       - name: Build ruse-mcp
-        run: cargo build -p ruse-mcp
+        run: cargo build --locked -p ruse-mcp
 
       # package_plugin builds each bundle, loads it the way a host does and runs the checks
       # (25 for an Audio Unit, 17 for CLAP), then installs it and runs auval on the Audio Unit.
@@ -95,3 +98,19 @@ jobs:
             test ${PIPESTATUS[0]} -eq 0
             echo "::endgroup::"
           done
+
+  # The one check a branch rule asks for, under the same name in every repo. It always
+  # reports, so a change that skips the jobs above can still merge.
+  passed:
+    name: CI passed
+    if: always()
+    needs: [quick-start, macos]
+    runs-on: ubuntu-slim
+    timeout-minutes: 5
+    steps:
+      - name: No job failed or was cancelled
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          echo "$RESULTS"
+          case "$RESULTS" in *failure*|*cancelled*) exit 1 ;; esac
