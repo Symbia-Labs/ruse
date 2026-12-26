@@ -11,4 +11,4 @@ pub mod value;
 pub use handoff::Handoff;
 pub use layout::{BusInfo, Channels, Layout};
 pub use param::{Curve, Kind, Param, ParamInfo, ParamSet, Scope};
-pub use plugin::{Plugin, ProcessContext, Setup};
+pub use plugin::{Extension, Plugin, ProcessContext, Setup};

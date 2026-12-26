@@ -14,6 +14,7 @@
 use crate::sys::*;
 use ruse_core::denormals::FlushToZero;
 use ruse_core::remote::{Identity, Remote};
+use ruse_core::Extension;
 use ruse_core::{Channels, Curve, Kind, Layout, ParamInfo as RuseParamInfo, ParamSet, Plugin as RusePlugin, ProcessContext, Scope, Setup};
 use std::cell::UnsafeCell;
 use std::ffi::{c_char, c_void};
@@ -48,11 +49,15 @@ trait Inner: Send {
     fn process_with_sidechain(&mut self, channels: &mut [&mut [f32]], sidechain: &[&[f32]], ctx: &ProcessContext);
     fn latency(&self) -> u32;
     fn tail(&self) -> u32;
+    fn extension(&self) -> Option<Arc<dyn Extension>>;
     fn is_instrument(&self) -> bool;
     fn midi(&mut self, status: u8, data1: u8, data2: u8, offset: u32);
 }
 
 impl<P: RusePlugin> Inner for P {
+    fn extension(&self) -> Option<Arc<dyn Extension>> {
+        RusePlugin::extension(self)
+    }
     fn is_instrument(&self) -> bool {
         RusePlugin::is_instrument(self)
     }
@@ -136,6 +141,10 @@ struct Instance {
     // Set up before rendering and used only by the render call, so it never allocates while running.
     slices: UnsafeCell<Vec<&'static mut [f32]>>,
     params: ParamSet,
+    // State and live-control requests beyond the parameters, if the plugin has them.
+    ext: Option<Arc<dyn Extension>>,
+    // The instance's address for the extension's state_changed function, cleared at close.
+    link: Arc<Mutex<usize>>,
     min_channels: u32,
     max_channels: u32,
     // An effect takes as many channels in as it gives out, and the host sets each side with its own
@@ -208,7 +217,8 @@ pub unsafe fn create_named<P: RusePlugin + Default + 'static>(desc: *const Audio
     let instrument = inner.is_instrument();
     let plugin = if name.is_empty() { String::from_utf8_lossy(&(*desc).component_sub_type.to_be_bytes()).into_owned() } else { name.trim_end_matches("-au").to_string() };
     let unit = Arc::new(AtomicPtr::new(null_mut()));
-    let remote = Remote::start_with(params.clone(), Identity { plugin, format: "au" }, Some(host_notifier(unit.clone(), params.clone())));
+    let ext = inner.extension();
+    let remote = Remote::start_full(params.clone(), Identity { plugin, format: "au" }, Some(host_notifier(unit.clone(), params.clone())), ext.clone());
     let w = Box::new(Instance {
         iface: PlugInInterface {
             open: au_open,
@@ -223,6 +233,8 @@ pub unsafe fn create_named<P: RusePlugin + Default + 'static>(desc: *const Audio
         scratch: UnsafeCell::new(Vec::new()),
         slices: UnsafeCell::new(Vec::with_capacity(MAX_CHANNELS)),
         params,
+        ext,
+        link: Arc::new(Mutex::new(0)),
         min_channels: min,
         max_channels: max,
         in_channels: AtomicU32::new(channels),
@@ -258,7 +270,22 @@ pub unsafe fn create_named<P: RusePlugin + Default + 'static>(desc: *const Audio
             }; MAX_SIDECHAIN],
         }),
     });
-    Box::into_raw(w) as *mut PlugInInterface
+    let raw = Box::into_raw(w);
+    if let Some(ext) = (*raw).ext.as_ref() {
+        if let Ok(mut at) = (*raw).link.lock() {
+            *at = raw as usize;
+        }
+        let link = (*raw).link.clone();
+        ext.attach(Box::new(move || {
+            let Ok(at) = link.lock() else { return };
+            if *at != 0 {
+                // SAFETY: au_close clears the link under this lock before it frees the instance,
+                // so while the lock is held here the instance is alive.
+                unsafe { (*(*at as *const Instance)).state_changed() };
+            }
+        }));
+    }
+    raw as *mut PlugInInterface
 }
 
 fn erase<F: Copy>(f: F) -> unsafe extern "C" fn() {
@@ -297,6 +324,10 @@ unsafe extern "C" fn au_open(this: *mut c_void, unit: AudioComponentInstance) ->
 }
 
 unsafe extern "C" fn au_close(this: *mut c_void) -> OSStatus {
+    // Waits for an extension's state_changed call under way, and stops later ones.
+    if let Ok(mut at) = inst(this).link.lock() {
+        *at = 0;
+    }
     drop(Box::from_raw(this as *mut Instance));
     NO_ERR
 }
@@ -376,6 +407,27 @@ impl Instance {
 
     fn rate(&self) -> f64 {
         f64::from_bits(self.sample_rate.load(Ordering::Relaxed))
+    }
+
+    /// Tells the host that the saved state changed: the class info and the present preset as
+    /// properties, and every parameter, since some hosts only mark a project changed for those.
+    unsafe fn state_changed(&self) {
+        self.notify(PROP_CLASS_INFO, SCOPE_GLOBAL, 0);
+        self.notify(PROP_PRESENT_PRESET, SCOPE_GLOBAL, 0);
+        // A plugin host's latency and tail follow the effect it runs.
+        self.notify(PROP_LATENCY, SCOPE_GLOBAL, 0);
+        self.notify(PROP_TAIL_TIME, SCOPE_GLOBAL, 0);
+        let u = self.unit.load(Ordering::Relaxed);
+        if u.is_null() {
+            return;
+        }
+        for (pi, p) in self.params.iter().enumerate() {
+            let n = if p.info().scope == Scope::PerChannel { self.channel_count() } else { 1 };
+            for c in 0..n {
+                let ap = AudioUnitParameter { audio_unit: u, parameter_id: ((pi as u32) << 7) | c as u32, scope: SCOPE_GLOBAL, element: 0 };
+                AUParameterListenerNotify(null_mut(), null_mut(), &ap);
+            }
+        }
     }
 
     /// Tells every listener on a property that it changed.
@@ -739,7 +791,8 @@ unsafe fn class_info(w: &Instance) -> CFDictionaryRef {
     CFDictionarySetValue(dict, k, v);
     CFRelease(k);
     CFRelease(v);
-    let bytes = ruse_core::state::save(&w.params);
+    let extra = w.ext.as_ref().map(|e| e.save()).unwrap_or_default();
+    let bytes = ruse_core::state::save_with(&w.params, &extra);
     let k = cf_string("data");
     let v = CFDataCreate(null(), bytes.as_ptr(), bytes.len() as isize);
     CFDictionarySetValue(dict, k, v);
@@ -785,6 +838,10 @@ unsafe fn apply_class_info(w: &Instance, dict: CFDictionaryRef) -> OSStatus {
         return ERR_INVALID_PROPERTY_VALUE;
     }
     let bytes = std::slice::from_raw_parts(CFDataGetBytePtr(data), CFDataGetLength(data).max(0) as usize);
+    // The extension's state first: a plugin host loads its plugin there, before the values arrive.
+    if let (Some(e), Some(extra)) = (w.ext.as_ref(), ruse_core::state::extra(bytes)) {
+        e.load(extra);
+    }
     if ruse_core::state::load(&w.params, bytes) {
         NO_ERR
     } else {
@@ -860,8 +917,14 @@ unsafe fn write_property(w: &Instance, id: u32, scope: u32, element: u32, out: *
                 _ => 1u32,
             },
         ),
-        PROP_LATENCY => put(out, w.latency.load(Ordering::Relaxed) as f64 / w.rate()),
-        PROP_TAIL_TIME => put(out, w.tail.load(Ordering::Relaxed) as f64 / w.rate()),
+        PROP_LATENCY => {
+            let n = w.ext.as_ref().and_then(|e| e.latency_samples()).unwrap_or_else(|| w.latency.load(Ordering::Relaxed));
+            put(out, n as f64 / w.rate())
+        }
+        PROP_TAIL_TIME => {
+            let n = w.ext.as_ref().and_then(|e| e.tail_samples()).unwrap_or_else(|| w.tail.load(Ordering::Relaxed));
+            put(out, n as f64 / w.rate())
+        }
         PROP_SUPPORTED_NUM_CHANNELS => {
             for (i, info) in channel_infos(w).into_iter().enumerate() {
                 put((out as *mut AUChannelInfo).add(i) as *mut c_void, info);

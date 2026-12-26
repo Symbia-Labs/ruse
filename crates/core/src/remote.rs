@@ -23,6 +23,7 @@
 
 use crate::json::describe_params;
 use crate::param::{Kind, ParamSet};
+use crate::plugin::Extension;
 use crate::value::{parse, Json};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -138,6 +139,11 @@ impl Remote {
 
     /// As `start`, calling `on_set` after each value written from outside.
     pub fn start_with(params: ParamSet, identity: Identity, on_set: Option<OnSet>) -> Option<Remote> {
+        Remote::start_full(params, identity, on_set, None)
+    }
+
+    /// As `start_with`, passing requests with any other `op` to the plugin's extension.
+    pub fn start_full(params: ParamSet, identity: Identity, on_set: Option<OnSet>, ext: Option<Arc<dyn Extension>>) -> Option<Remote> {
         if std::env::var("RUSE_REMOTE").is_ok_and(|v| v == "0") {
             return None;
         }
@@ -154,7 +160,7 @@ impl Remote {
         let (stop2, file2) = (stop.clone(), file.clone());
         let thread = std::thread::Builder::new()
             .name("ruse-remote".into())
-            .spawn(move || serve(listener, params, card, file2, stop2, on_set))
+            .spawn(move || serve(listener, params, card, file2, stop2, on_set, ext))
             .ok()?;
         Some(Remote { stop, thread: Some(thread), file, port })
     }
@@ -170,19 +176,25 @@ impl Drop for Remote {
     }
 }
 
-fn serve(listener: TcpListener, params: ParamSet, card: Arc<Mutex<Card>>, file: PathBuf, stop: Arc<AtomicBool>, on_set: Option<OnSet>) {
+struct Hooks {
+    on_set: Option<OnSet>,
+    ext: Option<Arc<dyn Extension>>,
+}
+
+fn serve(listener: TcpListener, params: ParamSet, card: Arc<Mutex<Card>>, file: PathBuf, stop: Arc<AtomicBool>, on_set: Option<OnSet>, ext: Option<Arc<dyn Extension>>) {
+    let hooks = Hooks { on_set, ext };
     while !stop.load(Ordering::Relaxed) {
         match listener.accept() {
             Ok((stream, _)) => {
                 // One client at a time, briefly: a request is a line and its reply.
-                let _ = talk(stream, &params, &card, &file, &stop, on_set.as_ref());
+                let _ = talk(stream, &params, &card, &file, &stop, &hooks);
             }
             Err(_) => std::thread::sleep(Duration::from_millis(50)),
         }
     }
 }
 
-fn talk(stream: TcpStream, params: &ParamSet, card: &Mutex<Card>, file: &PathBuf, stop: &AtomicBool, on_set: Option<&OnSet>) -> std::io::Result<()> {
+fn talk(stream: TcpStream, params: &ParamSet, card: &Mutex<Card>, file: &PathBuf, stop: &AtomicBool, hooks: &Hooks) -> std::io::Result<()> {
     stream.set_nonblocking(false)?;
     stream.set_read_timeout(Some(Duration::from_millis(100)))?;
     let mut out = stream.try_clone()?;
@@ -193,7 +205,7 @@ fn talk(stream: TcpStream, params: &ParamSet, card: &Mutex<Card>, file: &PathBuf
         match reader.read_line(&mut line) {
             Ok(0) => return Ok(()),
             Ok(_) => {
-                let reply = answer(line.trim(), params, card, file, on_set);
+                let reply = answer(line.trim(), params, card, file, hooks);
                 out.write_all(reply.compact().as_bytes())?;
                 out.write_all(b"\n")?;
             }
@@ -209,7 +221,7 @@ fn error(msg: impl Into<String>) -> Json {
 }
 
 /// Answers one request line.
-fn answer(line: &str, params: &ParamSet, card: &Mutex<Card>, file: &PathBuf, on_set: Option<&OnSet>) -> Json {
+fn answer(line: &str, params: &ParamSet, card: &Mutex<Card>, file: &PathBuf, hooks: &Hooks) -> Json {
     let Ok(req) = parse(line) else { return error("a request is one JSON object per line") };
     let Ok(mut c) = card.lock() else { return error("instance is shutting down") };
     if req.get("token").and_then(Json::as_str) != Some(c.token.as_str()) {
@@ -234,7 +246,7 @@ fn answer(line: &str, params: &ParamSet, card: &Mutex<Card>, file: &PathBuf, on_
             for (id, v) in values {
                 match plain_value(params, id, v).and_then(|plain| params.set_plain_ch(id, channel, plain)) {
                     Ok(_) => {
-                        if let (Some(f), Some(i)) = (on_set, params.iter().position(|p| p.info().id == id.as_str())) {
+                        if let (Some(f), Some(i)) = (hooks.on_set.as_ref(), params.iter().position(|p| p.info().id == id.as_str())) {
                             f(i, channel);
                         }
                     }
@@ -250,7 +262,11 @@ fn answer(line: &str, params: &ParamSet, card: &Mutex<Card>, file: &PathBuf, on_
             }
             reply
         }
-        _ => error("op is get, set or label"),
+        Some(op) => match hooks.ext.as_ref().and_then(|e| e.handle(op, &req)) {
+            Some(reply) => reply,
+            None => error(format!("op is get, set or label, not '{op}'")),
+        },
+        None => error("op is get, set or label"),
     }
 }
 
@@ -319,7 +335,7 @@ impl Listed {
         let addr = std::net::SocketAddr::from(([127, 0, 0, 1], self.port));
         let mut s = TcpStream::connect_timeout(&addr, Duration::from_millis(500))
             .map_err(|e| format!("instance {} isn't answering: {e}", self.id))?;
-        s.set_read_timeout(Some(Duration::from_secs(2))).map_err(|e| e.to_string())?;
+        s.set_read_timeout(Some(Duration::from_secs(30))).map_err(|e| e.to_string())?;
         s.write_all(format!("{}\n", req.compact()).as_bytes()).map_err(|e| e.to_string())?;
         let mut line = String::new();
         BufReader::new(s).read_line(&mut line).map_err(|e| format!("no reply from instance {}: {e}", self.id))?;

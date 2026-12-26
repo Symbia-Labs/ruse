@@ -12,6 +12,7 @@ use ruse_core::{
     Channels, Kind, Layout, ParamInfo as RuseParamInfo, ParamSet, Plugin as RusePlugin, ProcessContext, Scope, Setup,
 };
 use ruse_core::remote::{Identity, OnSet, Remote};
+use ruse_core::Extension;
 use std::cell::UnsafeCell;
 use std::ffi::{c_char, c_void, CStr, CString};
 use std::mem::size_of;
@@ -156,9 +157,13 @@ trait Inner: Send {
     fn process_with_sidechain(&mut self, channels: &mut [&mut [f32]], sidechain: &[&[f32]], ctx: &ProcessContext);
     fn latency(&self) -> u32;
     fn tail(&self) -> u32;
+    fn extension(&self) -> Option<Arc<dyn Extension>>;
 }
 
 impl<P: RusePlugin> Inner for P {
+    fn extension(&self) -> Option<Arc<dyn Extension>> {
+        RusePlugin::extension(self)
+    }
     fn layout(&self) -> Layout {
         RusePlugin::layout(self)
     }
@@ -243,6 +248,8 @@ struct Wrapper {
     // Set up before processing and used only by the audio thread, so it never allocates while running.
     slices: UnsafeCell<Vec<&'static mut [f32]>>,
     params: ParamSet,
+    // State and live-control requests beyond the parameters, if the plugin has them.
+    ext: Option<Arc<dyn Extension>>,
     min_channels: u32,
     max_channels: u32,
     /// The layout, kept so the sidechain's channel count can follow the main bus's.
@@ -286,7 +293,8 @@ impl Wrapper {
             any_changed: AtomicBool::new(false),
         });
         let notifier = host_notifier(link.clone(), params.clone());
-        let remote = Remote::start_with(params.clone(), Identity { plugin: id.to_string(), format: "clap" }, Some(notifier));
+        let ext = inner.extension();
+        let remote = Remote::start_full(params.clone(), Identity { plugin: id.to_string(), format: "clap" }, Some(notifier), ext.clone());
         let w = Box::new(Wrapper {
             clap: Plugin {
                 desc,
@@ -306,6 +314,7 @@ impl Wrapper {
             inner: UnsafeCell::new(inner),
             slices: UnsafeCell::new(Vec::with_capacity(MAX_CHANNELS)),
             params,
+            ext,
             min_channels: min,
             max_channels: max,
             layout,
@@ -929,7 +938,8 @@ unsafe extern "C" fn state_save(plugin: *const Plugin, stream: *const OStream) -
         return false;
     }
     let w = wrapper(plugin);
-    let bytes = ruse_core::state::save(&w.params);
+    let extra = w.ext.as_ref().map(|e| e.save()).unwrap_or_default();
+    let bytes = ruse_core::state::save_with(&w.params, &extra);
     let s = &*stream;
     let mut done = 0usize;
     while done < bytes.len() {
@@ -966,6 +976,9 @@ unsafe extern "C" fn state_load(plugin: *const Plugin, stream: *const IStream) -
     let Some(bytes) = read_all(stream) else {
         return false;
     };
+    if let (Some(e), Some(extra)) = (w.ext.as_ref(), ruse_core::state::extra(&bytes)) {
+        e.load(extra);
+    }
     if !ruse_core::state::load(&w.params, &bytes) {
         return false;
     }

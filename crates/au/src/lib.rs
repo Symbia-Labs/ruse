@@ -13,6 +13,8 @@
 #![cfg(target_os = "macos")]
 
 pub mod check;
+pub mod host;
+mod host_ui;
 pub mod sys;
 pub mod wrapper;
 

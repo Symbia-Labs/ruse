@@ -4,6 +4,7 @@ on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch:
 
 concurrency:
   group: ci-${{ github.ref }}
@@ -82,10 +83,13 @@ jobs:
       - name: Build and install RUSE 808
         run: zsh examples/kit-808-au/bundle.sh
 
+      - name: Build and install Plugin Host
+        run: zsh examples/plugin-host-au/bundle.sh
+
       - name: Validate every Audio Unit with auval
         run: |
           killall -9 AudioComponentRegistrar 2>/dev/null || true
-          for codes in "aufx Wsat Symb" "aufx Bcom Symb" "aufx Heqx Symb" "aufx Mbcp Symb" "aufx Duck Symb" "aufx Ring Symb" "aufx Cclp Symb" "aufx Maxi Symb" "aufx Dess Symb" "aumu K808 Symb"; do
+          for codes in "aufx Wsat Symb" "aufx Bcom Symb" "aufx Heqx Symb" "aufx Mbcp Symb" "aufx Duck Symb" "aufx Ring Symb" "aufx Cclp Symb" "aufx Maxi Symb" "aufx Dess Symb" "aumu K808 Symb" "aufx Phst Symb"; do
             echo "::group::auval -v $codes"
             auval -v $codes | tail -40
             test ${PIPESTATUS[0]} -eq 0

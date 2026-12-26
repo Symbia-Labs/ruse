@@ -20,6 +20,7 @@
 | `live_get` | Reads a running instance's parameters and their values |
 | `live_set` | Sets a running instance's parameters while it plays, and reads them back |
 | `live_label` | Names a running instance, such as after its track, so the other live tools find it by that name |
+| `live_host` | Drives a Plugin Host instance: lists installed effects, loads one, reads and sets its parameters by name |
 
 The agent never writes a parameter declaration or glue code. RUSE generates both from the plugin's `manifest.json`. Most plugins need no code at all, because their signal path is a [graph](graph-format.md) of [blocks](blocks.md). For the rest, the agent writes `dsp.rs`, where each parameter arrives through an accessor such as `p.drive()`.
 

@@ -94,7 +94,15 @@ const TOOLS: &str = r#"[
 {"name":"live_label","description":"Name a running instance, for example after the track it's on, so live_get and live_set can find it by that name.","inputSchema":{"type":"object","properties":{
 "instance":{"type":"string"},
 "label":{"type":"string"}
-},"required":["instance","label"]}}
+},"required":["instance","label"]}},
+{"name":"live_host","description":"Drive a running Plugin Host instance, which runs another Audio Unit inside it: list installed effects (units), load one (load), see what is loaded (loaded), list its parameters with values (params), read one (inner_get) or set one by name or id (inner_set, read back with confirmed), open or close the effect's own window beside the host (show, hide), or empty it (unload). The host saves the loaded effect and its whole state with the project.","inputSchema":{"type":"object","properties":{
+"instance":{"type":"string","description":"The Plugin Host instance: id, label or 'plugin-host'."},
+"op":{"type":"string","enum":["units","load","unload","loaded","params","inner_get","inner_set","show","hide"]},
+"unit":{"type":"string","description":"For load: an effect's name, such as 'AUNBandEQ', or its codes, such as 'aufx nbeq appl'."},
+"match":{"type":"string","description":"For units: only names that contain this."},
+"param":{"description":"For inner_get and inner_set: the parameter's name or id."},
+"value":{"description":"For inner_set: a number, a choice's name, or true/false."}
+},"required":["instance","op"]}}
 ]"#;
 
 pub fn definitions() -> Json {
@@ -1079,6 +1087,7 @@ pub fn call(ctx: &Ctx, tool: &str, args: &Json) -> Result<String, String> {
         "describe" => describe_plugin(ctx, args),
         "live_instances" => Ok(Json::Arr(ruse_core::remote::instances().iter().map(|l| l.json()).collect()).pretty()),
         "live_get" | "live_set" | "live_label" => live(tool, args),
+        "live_host" => live_host(args),
         other => Err(format!("there is no tool named '{}'", other)),
     }
 }
@@ -1095,6 +1104,24 @@ fn live(tool: &str, args: &Json) -> Result<String, String> {
     }
     let reply = inst.request(Json::Obj(req))?;
     if reply.get("ok").and_then(Json::as_bool) != Some(true) && reply.get("errors").is_none() {
+        return Err(reply.get("error").and_then(Json::as_str).unwrap_or("the instance refused the request").to_string());
+    }
+    Ok(reply.pretty())
+}
+
+/// One request to a Plugin Host instance: its own ops, passed through.
+fn live_host(args: &Json) -> Result<String, String> {
+    let which = args.get("instance").and_then(Json::as_str).ok_or("instance is required")?;
+    let op = args.get("op").and_then(Json::as_str).ok_or("op is required")?;
+    let inst = ruse_core::remote::find(which)?;
+    let mut req = vec![("op".to_string(), Json::str(op))];
+    for k in ["unit", "match", "param", "value"] {
+        if let Some(v) = args.get(k) {
+            req.push((k.to_string(), v.clone()));
+        }
+    }
+    let reply = inst.request(Json::Obj(req))?;
+    if reply.get("ok").and_then(Json::as_bool) != Some(true) {
         return Err(reply.get("error").and_then(Json::as_str).unwrap_or("the instance refused the request").to_string());
     }
     Ok(reply.pretty())
@@ -1127,7 +1154,8 @@ mod tests {
                 "live_instances",
                 "live_get",
                 "live_set",
-                "live_label"
+                "live_label",
+                "live_host"
             ]
         );
         for t in list {
