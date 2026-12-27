@@ -2,13 +2,25 @@
 
 Each release lists what changed for people building plugins with RUSE. A change that needs work on your side, such as a renamed block argument or a new manifest format, is marked **Breaking** and says what to do.
 
-## Unreleased
+## 0.3.0 (2026-12-27)
+
+An agent can now read and set the parameters of a plugin while it plays inside a host, and Plugin Host extends that to any Audio Unit effect. Package your plugins again with this version: Audio Units packaged with 0.2.0 or earlier and Xcode 27 may not load on macOS 27.
 
 ### Framework
 
 - Live control. Each running instance of a RUSE plugin, AU or CLAP, listens on its own port on 127.0.0.1 and lists itself in `~/Library/Application Support/RUSE/instances/`, so an agent can read and set its parameters while it plays, in hosts that give no other way in (DaVinci Resolve's Fairlight page has no API for plugin parameters). Four new tools: `live_instances`, `live_get`, `live_set` and `live_label`. Writes go through the same control-side path as the host's, never the audio thread, and both formats tell the host about each write so its copy matches the plugin's. The file is readable only by you and every request carries its token. `RUSE_REMOTE=0` in the host's environment turns it off. See [docs/live-control.md](docs/live-control.md). Plugins pick it up when they are packaged again.
 - Plugin Host (`examples/plugin-host-au`, `aufx Phst Symb`) runs another Audio Unit inside a RUSE plugin, so live control reaches any effect, Apple's and third parties', in a host like Resolve. Load one, then read and set its parameters by name with the new `live_host` tool. The host's project save keeps the effect and its whole state. The hosting code is `ruse_au::host`.
 - `Plugin::extension` lets a plugin answer live-control ops of its own and save bytes beside its parameter values. Both wrappers keep those bytes with the project; states saved before still load.
+
+### Packaging
+
+- Packaged plugins load on macOS 27. The Xcode 27 linker can start a library's string pool 4 bytes off an 8-byte boundary, and macOS 27 refuses to load that library, although macOS 26 accepts it. `package_plugin` now pads the library before it signs the bundle, and the scripts that build RUSE 808 and Plugin Host do the same through the new `ruse-mcp align FILE`. Package a plugin again to fix it.
+- The repository names its Rust version in `rust-toolchain.toml`, which rustup reads.
+
+### Known limits
+
+- Plugin Host is tested with Apple's AUNBandEQ in DaVinci Resolve 21.1.2. Third-party effects and other hosts are untested. It loads Audio Unit effects of up to 8 channels, not instruments or VST plugins.
+- Live control in the CLAP wrapper is tested against a host written for the tests, not yet in a CLAP host such as REAPER or Bitwig.
 
 ## 0.2.0 (2026-10-19)
 

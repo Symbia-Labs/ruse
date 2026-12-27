@@ -3,13 +3,21 @@
 # in examples/plugin-host-au/dist and install it in ~/Library/Audio/Plug-Ins/Components
 # (SKIP_INSTALL=1 skips that). Then check it with: auval -v aufx Phst Symb
 # Plugin Host is hand-written Rust, not a manifest, so package_plugin does not build it.
+# The version comes from this crate's Cargo.toml. The bundle is signed ad hoc unless SIGN_ID
+# names a Developer ID certificate, which signs it for notarization.
 set -e
 cd "$(dirname "$0")/../.."
-cargo build --release -p plugin-host-au
+V=$(sed -n 's/^version = "\(.*\)"$/\1/p' examples/plugin-host-au/Cargo.toml)
+P=(${(s:.:)V})
+AUV=$(( (P[1] << 16) | (P[2] << 8) | P[3] ))
+cargo build --release -p plugin-host-au -p ruse-mcp
 B="examples/plugin-host-au/dist/Plugin Host.component"
+rm -rf "$B"
 mkdir -p "$B/Contents/MacOS"
 cp target/release/libplugin_host_au.dylib "$B/Contents/MacOS/Plugin Host"
-cat > "$B/Contents/Info.plist" <<'PLIST'
+# The Xcode 27 linker can lay the library out in a way macOS 27 refuses to load.
+target/release/ruse-mcp align "$B/Contents/MacOS/Plugin Host"
+cat > "$B/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -29,9 +37,9 @@ cat > "$B/Contents/Info.plist" <<'PLIST'
 	<key>CFBundleSignature</key>
 	<string>????</string>
 	<key>CFBundleShortVersionString</key>
-	<string>0.0.1</string>
+	<string>$V</string>
 	<key>CFBundleVersion</key>
-	<string>0.0.1</string>
+	<string>$V</string>
 	<key>AudioComponents</key>
 	<array>
 		<dict>
@@ -46,7 +54,7 @@ cat > "$B/Contents/Info.plist" <<'PLIST'
 			<key>type</key>
 			<string>aufx</string>
 			<key>version</key>
-			<integer>1</integer>
+			<integer>$AUV</integer>
 			<key>factoryFunction</key>
 			<string>PluginHostFactory</string>
 			<key>sandboxSafe</key>
@@ -61,7 +69,11 @@ cat > "$B/Contents/Info.plist" <<'PLIST'
 </plist>
 PLIST
 printf 'BNDL????' > "$B/Contents/PkgInfo"
-codesign --force --sign - "$B"
+if [[ -n $SIGN_ID ]]; then
+  codesign --force --options runtime --timestamp --sign "$SIGN_ID" "$B"
+else
+  codesign --force --sign - "$B"
+fi
 echo "$B"
 # Install through the shared script beside the repo when there is one; otherwise copy the bundle in.
 if [[ -n $SKIP_INSTALL ]]; then

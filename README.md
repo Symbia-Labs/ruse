@@ -12,7 +12,7 @@ JUCE has been the standard way to build audio plugins for twenty years. It is wr
 
 RUSE is designed for human and AI collaboration. Every plugin begins as a manifest, a single file that lists its controls and its signal path. You and your agent edit the manifest together, and RUSE generates the code. Before any plugin can be packaged, it has to pass the same automated checks for faults such as dropouts and runaway output levels, so it is safe to load even when nobody has read its code. It is written in Rust. Before a Rust program runs, its compiler checks how every part of it uses memory and shares data between threads, and code that passes those checks, which Rust calls safe code, is guaranteed to use memory correctly and to keep shared data intact. That matters for plugins. A plugin runs inside the host, so a memory fault in one plugin takes down the whole session, and a plugin's audio and its controls run on separate threads that share data constantly. RUSE plugins use only safe Rust, so the compiler proves this for every plugin, whether a person or an agent wrote the code. It is MIT licensed, so a commercial plugin built on RUSE pays no licence fee.
 
-RUSE is in public beta at version 0.2.0. Plugins build and package on macOS, as CLAP plugins and Audio Units.
+RUSE is in public beta at version 0.3.0. Plugins build and package on macOS, as CLAP plugins and Audio Units.
 
 ## Quick start
 

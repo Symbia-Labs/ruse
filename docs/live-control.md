@@ -104,7 +104,8 @@ duplicated track shares its Slot, and so its file, until one of them is given a 
 
 Each save and load goes to `~/Library/Logs/RUSE/plugin-host.log`.
 
-Build and install it with `zsh examples/plugin-host-au/bundle.sh`. It runs effects of up to
+Build and install it with `zsh examples/plugin-host-au/bundle.sh`. The `live_host` tool needs
+RUSE 0.3.0 or later. Plugin Host runs effects of up to
 8 channels, and won't load itself. Its own Bypass parameter passes the audio around the effect. It reports the effect's latency and tail to the host as its own, and tells the host when they change.
 
 ## Turning it off

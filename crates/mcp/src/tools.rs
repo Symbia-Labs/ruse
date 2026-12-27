@@ -643,7 +643,7 @@ fn bundle_file_name(title: &str, fallback: &str) -> String {
 /// Pads the copied library so dyld on macOS 27 loads it: the Xcode 27 linker can leave the LINKEDIT string
 /// pool 4 bytes off an 8-byte boundary, which macOS 27 refuses ("mis-aligned LINKEDIT string pool"). The
 /// linker's own ad hoc signature is removed first, because the bundle is signed again afterwards anyway.
-fn align_linkedit(exe: &Path) -> Result<(), String> {
+pub fn align_linkedit(exe: &Path) -> Result<(), String> {
     let mut image = std::fs::read(exe).map_err(|e| format!("{}: {}", exe.display(), e))?;
     if crate::macho::align_string_pool(&mut image.clone()).is_err() {
         let out = Command::new("/usr/bin/codesign")

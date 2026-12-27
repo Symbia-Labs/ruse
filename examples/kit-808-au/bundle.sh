@@ -5,10 +5,12 @@
 # package_plugin in ruse-mcp packages effects only so far; this script stands in for it.
 set -e
 cd "$(dirname "$0")/../.."
-cargo build --release -p plugin-kit-808-au
+cargo build --release -p plugin-kit-808-au -p ruse-mcp
 B="examples/kit-808/dist/RUSE 808.component"
 mkdir -p "$B/Contents/MacOS"
 cp target/release/libkit_808_au.dylib "$B/Contents/MacOS/RUSE 808"
+# The Xcode 27 linker can lay the library out in a way macOS 27 refuses to load.
+target/release/ruse-mcp align "$B/Contents/MacOS/RUSE 808"
 cat > "$B/Contents/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
