@@ -255,9 +255,26 @@ fn call_once(ctx: &tools::Ctx, args: &[String]) -> i32 {
     }
 }
 
+/// `ruse-mcp align FILE` pads a built library so macOS 27 loads it, for bundles `package_plugin` does not
+/// make. It removes the library's signature when it has one, so sign the bundle afterwards.
+fn align(args: &[String]) -> i32 {
+    let [file] = args else {
+        eprintln!("usage: ruse-mcp align FILE");
+        return 2;
+    };
+    match tools::align_linkedit(Path::new(file)) {
+        Ok(()) => 0,
+        Err(e) => {
+            eprintln!("{}", e);
+            1
+        }
+    }
+}
+
 fn main() {
     let argv: Vec<String> = std::env::args().skip(1).collect();
     match argv.first().map(|s| s.as_str()) {
+        Some("align") => std::process::exit(align(&argv[1..])),
         Some("new") => std::process::exit(new_workspace(&argv[1..])),
         Some("docs") => std::process::exit(write_docs()),
         Some("setup") => std::process::exit(print_setup(&argv[1..])),

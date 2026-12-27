@@ -32,6 +32,7 @@ The agent never writes a parameter declaration or glue code. RUSE generates both
 | `ruse-mcp new DIR` | Creates a workspace for your own plugins. See [getting-started.md](getting-started.md) |
 | `ruse-mcp call TOOL [JSON \| @FILE]` | Runs one tool and prints its result |
 | `ruse-mcp docs` | Writes [blocks.md](blocks.md) and [graph-format.md](graph-format.md) from the block catalogue |
+| `ruse-mcp align FILE` | Pads a built library so macOS 27 loads it, for a bundle you assemble yourself. `package_plugin` already does this. Sign the bundle afterwards |
 
 ## Which workspace
 

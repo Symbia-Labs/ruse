@@ -1,6 +1,6 @@
 [package]
 name = "plugin-host-au"
-version = "0.0.1"
+version = "0.1.0"
 edition = "2021"
 license = "MIT"
 description = "Runs another Audio Unit inside a RUSE plugin, so an agent can set its parameters and keep its state in a host that gives no other way in."
