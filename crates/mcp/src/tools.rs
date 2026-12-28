@@ -152,7 +152,9 @@ fn write_file(path: &Path, text: &str) -> Result<(), String> {
 }
 
 fn write_generated(dir: &Path, m: &Manifest) -> Result<(), String> {
-    write_file(&dir.join("Cargo.toml"), &gen::cargo_toml(m))?;
+    let cargo = dir.join("Cargo.toml");
+    let existing = std::fs::read_to_string(&cargo).ok();
+    write_file(&cargo, &gen::cargo_toml_keeping(m, existing.as_deref()))?;
     write_file(&dir.join("manifest.json"), &m.to_json().pretty())?;
     write_file(&dir.join("src/declaration.rs"), &gen::declaration(m))?;
     write_file(&dir.join("src/lib.rs"), &gen::lib_rs(m))?;

@@ -2,6 +2,12 @@
 
 Each release lists what changed for people building plugins with RUSE. A change that needs work on your side, such as a renamed block argument or a new manifest format, is marked **Breaking** and says what to do.
 
+## Unreleased
+
+### Packaging
+
+- A plugin can use crates of its own. `package_plugin`, `update_plugin` and `set_graph` rewrite the plugin's `Cargo.toml`, and they now keep the entries you added under `[dependencies]`. Before, they dropped them and the plugin stopped building.
+
 ## 0.3.0 (2026-12-27)
 
 An agent can now read and set the parameters of a plugin while it plays inside a host, and Plugin Host extends that to any Audio Unit effect. Package your plugins again with this version: Audio Units packaged with 0.2.0 or earlier and Xcode 27 may not load on macOS 27.
