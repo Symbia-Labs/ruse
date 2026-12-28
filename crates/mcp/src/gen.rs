@@ -198,6 +198,46 @@ pub fn cargo_toml(m: &Manifest) -> String {
     )
 }
 
+/// The generated Cargo.toml with the dependencies that a person added to `existing`, so a plugin can use crates of
+/// its own. Only the `[dependencies]` table is read. The crates RUSE writes always come from the manifest.
+pub fn cargo_toml_keeping(m: &Manifest, existing: Option<&str>) -> String {
+    let mut out = cargo_toml(m);
+    let own: Vec<String> = dependencies(&out).into_iter().map(|(name, _)| name).collect();
+    for (name, entry) in dependencies(existing.unwrap_or("")) {
+        if !own.contains(&name) {
+            out.push_str(&entry);
+        }
+    }
+    out
+}
+
+/// Each entry of a Cargo.toml's `[dependencies]` table: the crate's name, and its lines as written.
+fn dependencies(toml: &str) -> Vec<(String, String)> {
+    let mut entries: Vec<(String, String)> = Vec::new();
+    let mut inside = false;
+    let mut depth = 0i32; // open brackets, for an entry that runs over several lines
+    for line in toml.lines() {
+        let t = line.trim();
+        if depth == 0 {
+            if t.starts_with('[') {
+                inside = t == "[dependencies]";
+                continue;
+            }
+            if !inside || t.is_empty() || t.starts_with('#') {
+                continue;
+            }
+            let name = t.split(['=', '.', ' ']).next().unwrap_or("").trim_matches('"');
+            entries.push((name.to_string(), String::new()));
+        }
+        if let Some((_, entry)) = entries.last_mut() {
+            entry.push_str(line);
+            entry.push('\n');
+        }
+        depth += t.matches(['[', '{']).count() as i32 - t.matches([']', '}']).count() as i32;
+    }
+    entries
+}
+
 /// The Cargo.toml of a workspace made by `ruse-mcp new`. The RUSE crates come from the checkout at `ruse`.
 pub fn workspace_toml(ruse: &std::path::Path) -> String {
     let path = |krate: &str| lit_str(&ruse.join("crates").join(krate).display().to_string());
@@ -361,6 +401,25 @@ mod tests {
             .unwrap(),
         )
         .unwrap()
+    }
+
+    #[test]
+    fn a_plugins_own_dependencies_are_kept() {
+        let m = sample();
+        let plain = cargo_toml(&m);
+        assert_eq!(cargo_toml_keeping(&m, None), plain);
+        assert_eq!(cargo_toml_keeping(&m, Some(&plain)), plain, "writing it twice changes nothing");
+
+        let edited = "[package]\nname = \"old\"\n\n[dependencies]\n# shared\naudio-measure = { workspace = true }\nruse-core = { path = \"stale\" }\nother.workspace = true\nlong = { version = \"1\", features = [\n    \"a\",\n] }\n\n[dev-dependencies]\nleft-out = \"1\"\n";
+        let kept = cargo_toml_keeping(&m, Some(edited));
+        assert_eq!(
+            kept,
+            format!(
+                "{}audio-measure = {{ workspace = true }}\nother.workspace = true\nlong = {{ version = \"1\", features = [\n    \"a\",\n] }}\n",
+                plain
+            )
+        );
+        assert_eq!(cargo_toml_keeping(&m, Some(&kept)), kept);
     }
 
     #[test]
