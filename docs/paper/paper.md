@@ -1,23 +1,23 @@
 ## Abstract
 
-A musician who loads a faulty audio plugin can lose the session to a crash or send a full-scale burst to the speakers. Ruse, an MIT-licensed framework written in Rust, lets an AI agent build audio plugins whose code no person may ever read. The person and the agent describe a plugin as a manifest of self-describing parameters and a JSON graph of fifteen tested digital signal processing (DSP) blocks, and they edit both through twelve Model Context Protocol (MCP) tools. Ruse generates the code and refuses to package the plugin as CLAP or Audio Unit until it passes seven behavioral gates: channel layout, described parameters, bounded output at every parameter extreme and combination, no allocation on the audio thread, bit-identical repeatability, block-size independence, and no subnormal numbers. We test each gate against a probe plugin built to fail it.
+Ruse is an MIT-licensed Rust framework for building audio plugins with AI agents, including plugins whose code no person reviews. A plugin is described by a manifest of self-describing parameters and a JSON graph of fifteen tested digital signal processing (DSP) blocks, which a person and an agent edit through twelve Model Context Protocol (MCP) tools. Ruse generates the code and packages the plugin as CLAP or Audio Unit only after it passes seven behavioral gates: channel layout, described parameters, bounded output at every parameter extreme and combination, no allocation on the audio thread, bit-identical repeatability, block-size independence, and no subnormal numbers. Each gate is itself tested against a probe plugin written to fail it.
 
-We compared Ruse with five other plugin tools: JUCE, nih-plug, Faust, Cmajor and RNBO. We ran its test suite on a second platform (281 of 281 non-macOS tests pass) and checked its DSP against closed-form references and independent re-implementations. The biquads, Linkwitz-Riley crossovers, oversampler, delay, reverb matrix, compressor, limiter (at a fixed ceiling), pitch ratio and LPC formant mathematics hold exactly. Six claims hold only in part, and the one-pole filter misses its documented corner by 3 dB at 5 kHz. In a case study, the gates caught a runaway feedback loop that a listening check at default settings would have missed, named the settings that caused it, and passed the plugin once we added one block.
+This paper compares Ruse with five other plugin tools: JUCE, nih-plug, Faust, Cmajor and RNBO. It reports the test suite's results on a second platform (281 of 281 non-macOS tests pass) and checks the DSP against closed-form references and independent re-implementations. The biquads, Linkwitz-Riley crossovers, oversampler, delay, reverb matrix, compressor, limiter (at a fixed ceiling), pitch ratio and LPC formant math hold exactly. Six claims hold only in part, and the one-pole high-pass filter misses its documented corner by 3 dB at 5 kHz. In a case study, the gates detected a runaway feedback loop that a listening test at default settings would have missed, identified the settings that caused it, and passed the plugin after one block was added.
 
 ## 1. Introduction
 
-Musicians and producers run audio plugins inside a host such as Logic or Bitwig. A plugin that crashes stops the host's session. A plugin that stalls the audio thread makes the audio drop out, and one that lets a feedback loop run away sends a full-scale burst to the speakers. An AI agent can now write a plugin from a description, and nobody may ever read that code. Ruse is a Rust framework built for that author. A person and an agent make each plugin together, and Ruse refuses to package it until it passes a fixed set of automated checks. A plugin that passes them is safe to load into a session, and no reviewer has to read its code.
+Audio plugins run inside a host application such as Logic or Bitwig. A plugin that crashes can end the host's session, one that stalls the audio thread interrupts the audio, and one with an unstable feedback loop can send a full-scale signal to the speakers. AI agents can now write plugins from a description, which means that a plugin may be used without any person having read its code. Ruse is a Rust framework designed for this case. A person and an agent develop each plugin together, and Ruse packages it only after it passes a fixed set of automated checks. The checks are intended to make a plugin safe to load without a code review.
 
-For twenty years, the standard way to build a plugin has been [JUCE](https://www.synthtopia.com/content/2020/04/22/pace-acquires-juce-audio-development-platform-from-roli/), a C++ framework first released in 2004 and owned by PACE since April 2020. JUCE assumes a person writing C++ by hand, and it is licensed under the AGPLv3 or a [paid license](https://juce.com/get-juce/) for closed-source products over $20,000 a year in revenue.
+The most established plugin framework is [JUCE](https://www.synthtopia.com/content/2020/04/22/pace-acquires-juce-audio-development-platform-from-roli/), a C++ framework first released in 2004 and owned by PACE since April 2020. JUCE assumes a developer writing C++ by hand. It is licensed under the AGPLv3, or under a [paid license](https://juce.com/get-juce/) for closed-source products earning over $20,000 a year.
 
-Ruse makes four design choices for a plugin author that is an agent:
+Designing for an agent as the author led to four decisions:
 
 1. **A plugin starts as a manifest.** One JSON file lists the plugin's parameters, each with a name, description, unit, range, curve and group, and its signal path as a graph of tested blocks. The person and the agent edit the manifest; Ruse generates the code. Most plugins need no hand-written DSP.
 2. **Gates before packaging.** Seven checks (layout, described parameters, finite output at every parameter extreme, no allocation in `process`, bit-identical repeatability, block-size independence and no subnormal numbers) run on every plugin, and `package_plugin` refuses one that fails. Each gate has a test plugin written to fail it, so a gate that stops catching faults fails Ruse's own tests.
 3. **Safe Rust only.** Rust's compiler proves memory safety and the absence of data races for code that uses no `unsafe`, which matters in a plugin whose audio and control threads share parameter state. Ruse confines unsafe code to the CLAP and Audio Unit wrappers and a few lines of its core (the flush-to-zero register writes and a lock-free handoff between threads). The block library and every generated plugin declare `#![forbid(unsafe_code)]`, so the compiler gives each plugin body that proof, whoever wrote it.
 4. **Agents as the interface.** Twelve tools served over the Model Context Protocol (MCP) create, build, check, render and package plugins, and the same tools run from a shell. An agent reads the block catalog from the same generated text a person reads in the docs.
 
-Ruse is all new code with no dependencies outside its repository, MIT licensed, and in public beta at version 0.2.0 (October 19, 2026) on [GitHub](https://github.com/Symbia-Labs/ruse). It builds CLAP plugins and Audio Units on macOS. In this paper we describe how it works, measure its DSP against independent references, and list the defects those measurements found.
+Ruse is written entirely in new code, with no dependencies outside its own repository. It is MIT licensed. This paper describes the public beta, version 0.2.0 (October 19, 2026), available on [GitHub](https://github.com/Symbia-Labs/ruse), which builds CLAP plugins and Audio Units on macOS. The paper explains the design, measures the DSP against independent references, and lists the defects found.
 
 ## 2. Related work
 
@@ -36,7 +36,7 @@ Developers build plugins with two families of tools: frameworks for writing plug
 
 JUCE and nih-plug leave correctness to the author. Faust and Cmajor limit what an author can write. Ruse lets an agent write anything a graph or safe Rust allows, then refuses to package the result until it passes behavioral tests. Those tests catch faults a listening check would miss, such as an allocation on the audio thread every few minutes, a gain explosion that needs three parameters at their limits at once, and a difference in output between a 32-sample and a 512-sample host buffer. None of the other five tools requires such checks by default.
 
-## 3. Architecture
+## 3. How Ruse is built
 
 Ruse is eight crates (Rust packages) and about 26,000 lines of Rust with no outside dependencies. Every plugin takes one path from manifest to installed bundle, and that path runs through the gates.
 
@@ -51,11 +51,11 @@ Ruse is eight crates (Rust packages) and about 26,000 lines of Rust with no outs
 | `ruse-mcp` | The MCP server and the `ruse-mcp` command; generates each plugin's code from its manifest |
 | `ruse-gain`, `ruse-tape` | The smallest complete plugin, and a multichannel tape machine used as the large test case |
 
-### 3.1 The plugin contract
+### 3.1 What a plugin declares
 
 A plugin implements one trait. It declares a layout and a parameter set, prepares (where it may allocate memory) and processes (where it may not). The plugin declares each parameter as a constant with a name, description, unit, range, curve, choices, scope and group, so a knob, a host's automation lane and an agent's tool call share one definition. A parameter can be global or per channel. The framework allocates every parameter slot before audio starts, so the audio thread only reads and writes atomics.
 
-### 3.2 The graph runtime
+### 3.2 Running a graph
 
 A graph plugin's `dsp.rs` loads its JSON graph when an instance is created. Five properties make graph plugins behave the same in any host:
 
@@ -65,7 +65,7 @@ A graph plugin's `dsp.rs` loads its JSON graph when an instance is created. Five
 - **No subnormals.** A subnormal is a floating-point value so close to zero that the CPU computes it slowly. The blocks flush decaying state before it can go subnormal, and both wrappers set flush-to-zero while `process` runs.
 - **Determinism.** Modulators and noise are seeded, so two instances produce the same output bit for bit.
 
-### 3.3 The wrappers
+### 3.3 CLAP and Audio Unit wrappers
 
 The CLAP wrapper exposes the main bus as one port in and one out, with the channel count negotiable within the plugin's declared range, and a second input port for a sidechain. The Audio Unit wrapper is a version 2 unit, effect or music device, that answers the property selectors a host requests. Small C programs compiled in the test suite check both wrappers against the format's C headers (CLAP 1.2.10 and the macOS SDK). Packaging loads each built bundle through a verifier, runs the CLAP project's `clap-validator`, and runs Apple's `auval` on each Audio Unit.
 
@@ -109,11 +109,11 @@ Nodes arrange blocks: `chain`, `parallel` (with gains), `multiply` (ring modulat
 
 `ruse-tape` is a port of the tape stage from Bias, Symbia Labs' app for TASCAM Model mixers, written first in Swift. Each track runs record equalization, Jiles-Atherton magnetic hysteresis, playback equalization, head losses (spacing, thickness and gap), a playback head bump, wow and flutter, bleed from neighboring tracks and hiss, for any number of tracks in one instance. Its hysteresis follows the normalized form used in Chowdhury's [real-time tape model](https://dafx.de/paper-archive/details/Z5Ow_E5YHVxvndTAyeEuzA) (DAFx 2019), solved with an explicit midpoint step at twice the sample rate. The Rust port matches golden files rendered by the Swift original across six configurations, within a peak difference of 0.003 of full scale. The tolerance is 0.003 because the saturating stage amplifies small differences. A change of one part in a million at the Swift original's input moves its output by about 0.0017.
 
-## 5. Method: what is checked, and how
+## 5. How plugins are checked
 
 Ruse checks every plugin at four levels: the gates, measured block tests, format checks and continuous integration from a clean machine.
 
-### 5.1 The gates
+### 5.1 The seven gates
 
 The gates run each plugin offline at 48 kHz, at the smallest channel count it accepts and at the largest up to 24, and with noise on the sidechain when it has one.
 
@@ -129,21 +129,21 @@ The gates run each plugin offline at 48 kHz, at the smallest channel count it ac
 
 Each gate has a probe plugin built to fail it. The probes are an unflushed decay, an allocation in `process`, gain that runs away between the limits, NaN output, unseeded randomness, block-size-dependent output and an undescribed parameter. Ruse's own tests check that each probe fails its gate, and for several probes that the neighboring gates still pass. A gate that stops catching its fault therefore fails the build.
 
-### 5.2 Measured block tests
+### 5.2 Tests of each block
 
 Each block has tests that measure its output. They measure the response of every filter type at its corner, the compressor's static curve, the delay's echo times, the gain at each harmonic of the harmonic equalizer, the limiter's ceiling, the oversampler's passband and the reverb's decay. The repository holds 295 test functions. On an x86\_64 Linux machine the 281 that do not need macOS all passed, with 2 ignored.
 
-### 5.3 Format checks and CI
+### 5.3 Format checks and continuous integration
 
 The test suite compiles the CLAP and Audio Unit wrappers' struct layouts against the CLAP 1.2.10 header and the macOS SDK. `package_plugin` loads each built bundle through a verifier and runs Apple's `auval` on each Audio Unit it installs. We also ran the CLAP project's `clap-validator` on a packaged plugin, and the plugin passed; the validator is not part of the tool. On every push, CI on a clean macOS runner follows the README's quick start as a new user would: it installs `ruse-mcp`, makes a workspace, checks and renders two examples, creates a tilt equalizer from a one-line tool call, and packages and installs it as an Audio Unit and a CLAP plugin. A second job packages all ten examples and runs `auval` on each.
 
 Ruse's own documentation states what the gates do not cover: CPU cost, aliasing, and whether a plugin sounds good. Section 6 measures aliasing and, in part, how the blocks sound.
 
-## 6. Accuracy
+## 6. Accuracy of the signal processing
 
-We checked Ruse's DSP claims against independent references: closed-form responses, a direct DFT, the RBJ cookbook, published models, and our own Python and Rust re-implementations run outside the repository. Most of the mathematics holds exactly. Six claims hold only in part, and one fails above a few kilohertz.
+Ruse's DSP claims were checked against independent references: closed-form responses, a direct DFT, the RBJ cookbook, published models, and separate Python and Rust re-implementations run outside the repository. Most of the mathematics holds exactly. Six claims hold only in part, and one fails above a few kilohertz.
 
-### 6.1 What holds
+### 6.1 Claims that hold
 
 | Claim | Independent check | Result |
 | --- | --- | --- |
@@ -160,7 +160,7 @@ We checked Ruse's DSP claims against independent references: closed-form respons
 | Pan, mid/side, dither | Closed form | L² + R² = 2 at every pan; mid/side round trip exact; dither is true TPDF at ±1 LSB |
 | Tape filters | Head-loss formulas, cepstral minimum phase, record and playback emphasis | Textbook forms; emphasis and de-emphasis are an exact bilinear inverse pair; FFT matches a direct DFT |
 
-### 6.2 What holds only in part
+### 6.2 Claims that hold only in part
 
 The one-pole filter is documented as "3 dB down at the corner." Its coefficient, a = 1 − e^(−2πf/fs), maps the analog pole without prewarping. At 48 kHz the low-pass measures −2.99 dB at a 2 kHz corner and −2.86 dB at 5 kHz. The high-pass, built as the input minus the low-pass, measures −3.58 dB at a 1 kHz corner and −6.01 dB at 5 kHz. The same coefficient sets delay and reverb damping, the dynamics sidechain filter and envelope smoothing.
 
@@ -177,13 +177,13 @@ The one-pole filter is documented as "3 dB down at the corner." Its coefficient,
 | Oscillators are "band-limited" | 5 kHz PolyBLEP saw | PolyBLEP reduces aliasing and leaves some: the folded 18 kHz component sits at −28.4 dB against −15.3 dB for a naive saw |
 | Pink noise at any rate | Kellett's coefficients at 192 kHz | Slope off by up to 1.1 dB; the coefficients are tuned for 44.1 kHz |
 
-## 7. Case study: how plugins and blocks get made
+## 7. Two examples
 
-### 7.1 An agent's gap list became the 0.2.0 roadmap
+### 7.1 Filling the gaps in version 0.1.0
 
 Ruse 0.1.0 shipped nine blocks. The agent that built plugins with it kept a list of what it could not express and proposed a build order. Version 0.2.0 builds every item in that order and in the follow-up gap list, and each new node has an example plugin that uses it.
 
-### 7.2 A dub echo, built through the tools
+### 7.2 Building a dub echo
 
 For this paper we built a plugin as the README describes, with one `create_plugin` call that carried five parameters and a graph. The call ran through the Ruse MCP server on a Mac. The first graph put a low-pass and a +12 dB "warmth" bell inside a feedback loop with feedback up to 0.95. Any loop gain over 1 runs away, and 0.95 × 4 at 250 Hz is 3.8.
 
@@ -207,7 +207,7 @@ The same tool call, rendered by the same Ruse commit on an x86\_64 Linux machine
 
 ## 8. Limitations and known defects
 
-Ruse's changelog states most of its limits. Our analysis found several more that the documentation leaves out.
+Ruse's changelog states most of its limits. The analysis for this paper found several more that the documentation omits.
 
 | Area | Limit or defect | Source |
 | --- | --- | --- |
@@ -228,11 +228,11 @@ None of these defects makes a plugin unsafe to load, and safety to load is what 
 
 ## 9. Future work and conclusion
 
-The defects in Section 8 point to five fixes. Prewarp the one-pole coefficient, or give the high-pass its own. Subtract the inner node's group delay from feedback loops. Recompute the limiter's needed gain from the ceiling in force when a sample leaves, not when it enters. State reverb decay at the frequencies where it holds, or move damping out of the decay path. Run the tape model at 4× or flag treble saturation as step-dependent, and put `ruse-tape` through the gates. Most of the five come with a test this paper's analysis already ran.
+The defects in Section 8 suggest five corrections. The one-pole coefficient should be prewarped, or the high-pass given its own. Feedback loops should subtract the inner node's group delay. The limiter should compute gain from the ceiling in force when a sample leaves. Reverb decay should be stated at the frequencies where it holds, or damping moved out of the decay path. The tape model should run at 4×, or its treble saturation be documented as step-dependent, and `ruse-tape` should be put through the gates. The analysis in this paper provides tests for most of these.
 
-The larger gaps are on the roadmap Ruse publishes: VST3 and Audio Unit v3, Windows and Linux packaging, MIDI input so a graph can be an instrument, spectral processing, sample-accurate automation and an editor window.
+Larger items on the public roadmap include VST3 and Audio Unit v3, Windows and Linux packaging, MIDI input for instruments, spectral processing, sample-accurate automation and an editor window.
 
-Ruse's blocks use well-known methods, and most of them are implemented exactly. Ruse adds a manifest an agent can edit and block documentation generated from the code the agent calls. Its gates sit on the only path to a bundle, and each gate has a probe that proves it still catches its fault. In our case study the gates caught a runaway loop that a quick listen at the default settings would have missed, named the settings that caused it, and passed the plugin once we added a single block. A person who asks an agent for a plugin and never reads its code depends on those gates.
+Ruse's blocks use established methods, and most are implemented exactly. The framework adds a manifest that an agent can edit, block documentation generated from the code the agent calls, and mandatory gates before packaging, each verified by a probe plugin. In the case study, the gates detected a runaway feedback loop that a listening test at default settings would have missed, identified the settings responsible, and passed the plugin after one block was added. Where no person reviews the generated code, the gates are the principal safeguard.
 
 ## Disclosure
 
