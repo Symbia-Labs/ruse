@@ -46,7 +46,7 @@ cat > "$B/Contents/Info.plist" <<PLIST
 			<key>name</key>
 			<string>Symbia Labs: Plugin Host</string>
 			<key>description</key>
-			<string>Runs another Audio Unit, so an agent can set its parameters over live control.</string>
+			<string>Runs another Audio Unit. Choose it in the window, or let an agent load it and set its parameters.</string>
 			<key>manufacturer</key>
 			<string>Symb</string>
 			<key>subtype</key>
