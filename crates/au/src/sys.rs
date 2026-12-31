@@ -91,6 +91,8 @@ pub const PROP_SET_RENDER_CALLBACK: u32 = 23;
 pub const PROP_HOST_CALLBACKS: u32 = 27;
 pub const PROP_IN_PLACE_PROCESSING: u32 = 29;
 pub const PROP_PRESENT_PRESET: u32 = 36;
+/// `kAudioUnitProperty_CocoaUI`: the bundle and class that make the unit's own view.
+pub const PROP_COCOA_UI: u32 = 31;
 pub const PROP_PARAMETER_STRING_FROM_VALUE: u32 = 33;
 pub const PROP_PARAMETER_ID_NAME: u32 = 34;
 pub const PROP_PARAMETER_VALUE_FROM_STRING: u32 = 38;
