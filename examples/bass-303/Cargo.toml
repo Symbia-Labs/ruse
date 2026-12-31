@@ -1,0 +1,17 @@
+[package]
+name = "plugin-bass-303"
+version = "0.0.1"
+edition = "2021"
+license = "MIT"
+description = "A 303-style bass synthesizer: one saw or square oscillator through a resonant diode ladder filter, with slides and accents, played by MIDI."
+autobins = false
+
+[[bin]]
+name = "render-bass-303"
+path = "src/bin/render.rs"
+
+[dependencies]
+ruse-core = { workspace = true }
+ruse-blocks = { workspace = true }
+ruse-host = { workspace = true }
+ruse-synth = { workspace = true }

@@ -263,3 +263,14 @@ Ask your agent:
 - Render a bar of kick, snare and hats, and make the kick longer.
 - Give the snare its own Tune knob.
 - Write a new instrument, such as a bell with a decay knob, and package it.
+
+## RUSE 303
+
+A 303-style bass synthesizer: one saw or square oscillator through a resonant diode ladder filter, played from MIDI one note at a time. A note that overlaps the last one slides to its pitch without starting the envelopes again. A velocity of 100 or more is an accent: louder, with a fast filter decay, and a run of accents opens the filter further each time. Its parameters are Wave, Tune, Cutoff, Resonance, Env mod, Decay, Accent, Slide, Drive and Level.
+
+Its `dsp.rs` puts together the parts in `crates/synth`, which another synthesizer can use too. `examples/bass-303-web` runs it in a browser.
+
+Ask your agent:
+
+- Render a line with two overlapping notes and an accent, and compare Slide at 30 and 200 ms.
+- Add a sub oscillator an octave down, with its own level.

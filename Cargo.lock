@@ -3,6 +3,24 @@
 version = 4
 
 [[package]]
+name = "plugin-bass-303"
+version = "0.0.1"
+dependencies = [
+ "ruse-blocks",
+ "ruse-core",
+ "ruse-host",
+ "ruse-synth",
+]
+
+[[package]]
+name = "plugin-bass-303-web"
+version = "0.0.1"
+dependencies = [
+ "plugin-bass-303",
+ "ruse-web",
+]
+
+[[package]]
 name = "plugin-bus-compressor"
 version = "0.0.1"
 dependencies = [
@@ -320,6 +338,10 @@ dependencies = [
  "ruse-blocks",
  "ruse-core",
 ]
+
+[[package]]
+name = "ruse-synth"
+version = "0.1.0"
 
 [[package]]
 name = "ruse-tape"

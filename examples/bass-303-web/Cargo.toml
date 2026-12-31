@@ -1,0 +1,13 @@
+[package]
+name = "plugin-bass-303-web"
+version = "0.0.1"
+edition = "2021"
+license = "MIT"
+
+[lib]
+name = "bass_303_web"
+crate-type = ["cdylib"]
+
+[dependencies]
+ruse-web = { workspace = true }
+plugin-bass-303 = { path = "../bass-303" }
