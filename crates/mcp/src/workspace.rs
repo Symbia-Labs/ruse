@@ -111,6 +111,14 @@ mod tests {
             assert!(p.join("manifest.json").is_file(), "{} was not copied", name);
             assert!(!p.join("dist").exists() && !p.join("renders").exists(), "{} copied build output", name);
         }
+        // Every crate an example takes from the workspace is one the new workspace names.
+        for plugin in std::fs::read_dir(dir.join("plugins")).unwrap().flatten() {
+            let Ok(manifest) = std::fs::read_to_string(plugin.path().join("Cargo.toml")) else { continue };
+            for line in manifest.lines().filter(|l| l.contains("workspace = true")) {
+                let krate = line.split(['=', '.']).next().unwrap().trim();
+                assert!(toml.contains(&format!("\n{} = ", krate)), "{:?} needs {}", plugin.file_name(), krate);
+            }
+        }
         assert!(!dir.join("plugins/plugin-host-au").exists());
         assert!(!dir.join("plugins/warm-saturator-au").exists());
         assert!(create(&dir, &ruse(), Path::new("ruse-mcp")).is_err(), "a second new in the same folder must refuse");
