@@ -7,7 +7,7 @@ Each release lists what changed for people building plugins with RUSE. A change 
 ### Framework
 
 - Live control lists every plugin in a host. Two different RUSE plugins in one process could claim the same instance id, and the later one overwrote the earlier one's file, so the earlier one dropped out of `live_instances`. Removing either plugin then deleted the file for both. An id is now the process id and the instance's port, such as `4211-52144`. Plugins packaged with 0.3.0 keep the old ids until you package them again.
-- Plugin Host has a window. Open it from the host to search the installed effects by name or maker, load one, open its own window, bypass it, swap it or remove it. Before, only live control could load an effect. In the search field the up and down arrows move through the list and Return loads. A plugin of your own that runs another effect gets the same window with `window: chooser` in `ruse_au::export_au!`.
+- Plugin Host 0.2.0 has a window. Open it from the host to search the installed effects by name or maker, load one, open its own window, bypass it, swap it or remove it. Before, only live control could load an effect. In the search field the up and down arrows move through the list and Return loads. A plugin of your own that runs another effect gets the same window with `window: chooser` in `ruse_au::export_au!`.
 
 ### Packaging
 
