@@ -48,7 +48,8 @@ Ask it for a plugin, such as a tilt equalizer with one knob. [Getting started](d
 - **Fifteen DSP blocks** and a graph format, so most plugins need no code: filters, a parametric and a harmonic equalizer, a compressor, gate and expander, a brickwall limiter, saturation, a bitcrusher, delay with chorus and flanger, reverb with freeze and early reflections, a pitch shifter with formant control, tremolo, mid/side, and tone and noise generators. See [blocks](docs/blocks.md).
 - **Nodes that arrange the blocks**: chains, parallel and multiplied branches, bands split by Linkwitz-Riley crossovers, oversampling for clean saturation, feedback loops down to one sample for filtered echoes and plucked strings, and taps an envelope can follow. LFOs and envelope followers drive any argument. See [graph format](docs/graph-format.md).
 - **Sidechain input** in both formats, so a kick can duck a bass or a voice can duck music.
-- **Seven gates** every plugin must pass before it can be packaged, covering allocation on the audio thread, output at every parameter limit, repeatability, block-size independence and more. See [gates](docs/gates.md).
+- **Instruments** that play MIDI, made and packaged with the same tools as effects.
+- **Seven gates** every plugin must pass before it can be packaged, and an eighth for instruments, covering allocation on the audio thread, output at every parameter limit, repeatability, block-size independence and more. See [gates](docs/gates.md).
 - **CLAP and Audio Unit packaging** that loads each bundle the way a host does and checks it, then installs it and runs Apple's `auval`. See [packaging](docs/packaging.md).
 - **Plugins from 1 to 64 channels**, with parameters that apply to every channel or to each one on its own.
 - **Ten examples**: a saturator, a bus compressor, a harmonic equalizer, a multiband compressor, a sidechain ducker, a ring modulator, an oversampled clipper, a maximizer, a de-esser and an 808-style drum machine. See [examples](docs/examples.md).
@@ -64,7 +65,7 @@ Ask it for a plugin, such as a tilt equalizer with one knob. [Getting started](d
 ## Not built yet
 
 - VST3, Audio Unit v3 and packaging on Windows and Linux.
-- MIDI input and instrument packaging. The oscillator and noise make sound, and RUSE 808 shows an instrument written by hand.
+- MIDI input and voices in a graph. An instrument's sound is written in `dsp.rs`, as RUSE 808's is.
 - Convolution, spectral processing, pitch detection, and loudness and spectrum meters.
 - Sample-accurate automation, and per-channel parameters inside a graph.
 - An editor window.

@@ -79,3 +79,9 @@ fn a_bad_option_is_refused_by_name() {
     let err = cli::run("gain", &Gain::new, vec!["--loud".to_string()]).err().unwrap();
     assert!(err.contains("--loud"));
 }
+
+#[test]
+fn an_effect_takes_no_notes() {
+    let err = cli::run("gain", &Gain::new, vec!["--notes".to_string(), "60".to_string()]).err().unwrap();
+    assert!(err.contains("plays no notes"), "{}", err);
+}

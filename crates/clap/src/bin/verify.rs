@@ -5,6 +5,7 @@
 //! ```
 //!
 //! It prints one `CHECK name PASS|FAIL detail` line per check and a total, and exits with 1 if any check failed.
+//! An instrument is played notes through its note port in place of audio in.
 //! The argument is a macOS bundle directory or a bare shared library.
 
 use ruse_clap::abi::*;
@@ -134,18 +135,25 @@ impl Audio {
     }
 }
 
+#[derive(Default)]
 struct Events {
     items: Vec<EventParamValue>,
+    /// Listed after the parameter events.
+    notes: Vec<EventNote>,
 }
 
 unsafe extern "C" fn ev_size(list: *const InputEvents) -> u32 {
     let e = &*((*list).ctx as *const Events);
-    e.items.len() as u32
+    (e.items.len() + e.notes.len()) as u32
 }
 
 unsafe extern "C" fn ev_get(list: *const InputEvents, index: u32) -> *const EventHeader {
     let e = &*((*list).ctx as *const Events);
-    &e.items[index as usize].header
+    let i = index as usize;
+    match e.items.get(i) {
+        Some(p) => &p.header,
+        None => &e.notes[i - e.items.len()].header,
+    }
 }
 
 fn event_list(e: &Events) -> InputEvents {
@@ -173,6 +181,26 @@ fn param_event(id: u32, value: f64) -> EventParamValue {
         key: -1,
         value,
     }
+}
+
+/// A note on every key, `time` frames into the block.
+fn every_key(time: u32) -> Vec<EventNote> {
+    (0..128)
+        .map(|key| EventNote {
+            header: EventHeader {
+                size: size_of::<EventNote>() as u32,
+                time,
+                space_id: EVENT_SPACE_CORE,
+                type_: EVENT_NOTE_ON,
+                flags: 0,
+            },
+            note_id: -1,
+            port_index: 0,
+            channel: 0,
+            key,
+            velocity: 0.8,
+        })
+        .collect()
 }
 
 // Helpers over the plugin.
@@ -264,10 +292,48 @@ unsafe fn port_channels(plugin: *const Plugin, ports: &PluginAudioPorts, is_inpu
     }
 }
 
+/// Plays every key on an instrument, `offset` frames into the first of `blocks` blocks, and returns the output.
+unsafe fn run_notes(plugin: *const Plugin, channels: usize, offset: u32, blocks: usize) -> Result<Vec<Vec<f32>>, String> {
+    const FRAMES: usize = 256;
+    let (notes, none) = (Events { notes: every_key(offset), ..Events::default() }, Events::default());
+    let mut all: Vec<Vec<f32>> = vec![Vec::new(); channels];
+    // Left dirty, because an instrument has to write its whole output.
+    let mut output = Audio::new(channels, FRAMES);
+    output.fill_noise(1, 0.25);
+    for b in 0..blocks {
+        let list = event_list(if b == 0 { &notes } else { &none });
+        let mut out = output.buffer();
+        if process_block(plugin, None, &mut out, FRAMES, &list, (b * FRAMES) as i64) == PROCESS_ERROR {
+            return Err(format!("process returned an error on block {}", b));
+        }
+        for (a, o) in all.iter_mut().zip(&output.data) {
+            a.extend_from_slice(o);
+        }
+    }
+    Ok(all)
+}
+
+/// The loudest sample of four blocks with no notes in them.
+unsafe fn run_silence(plugin: *const Plugin, channels: usize) -> f32 {
+    let none = Events::default();
+    let list = event_list(&none);
+    let mut output = Audio::new(channels, 256);
+    let mut peak = 0f32;
+    for b in 0..4 {
+        output.fill_noise(1, 0.25);
+        let mut out = output.buffer();
+        if process_block(plugin, None, &mut out, 256, &list, b * 256) == PROCESS_ERROR {
+            return f32::INFINITY;
+        }
+        peak = output.data.iter().flatten().fold(peak, |m, v| m.max(v.abs()));
+    }
+    peak
+}
+
 /// Runs `blocks` blocks of noise through the plugin and returns the output, in place or not.
 unsafe fn run_noise(plugin: *const Plugin, channels: usize, in_place: bool, blocks: usize) -> Result<Vec<Vec<f32>>, String> {
     const FRAMES: usize = 256;
-    let none = Events { items: Vec::new() };
+    let none = Events::default();
     let list = event_list(&none);
     let mut all: Vec<Vec<f32>> = vec![Vec::new(); channels];
     let mut input = Audio::new(channels, FRAMES);
@@ -416,13 +482,17 @@ unsafe fn verify(path: &Path, r: &mut Report) {
     let configurable: Option<&PluginConfigurableAudioPorts> = ext(plugin, EXT_CONFIGURABLE_AUDIO_PORTS);
     let latency_ext: Option<&PluginLatency> = ext(plugin, EXT_LATENCY);
     let tail_ext: Option<&PluginTail> = ext(plugin, EXT_TAIL);
+    let note_ports: Option<&PluginNotePorts> = ext(plugin, EXT_NOTE_PORTS);
+    // The descriptor's features say what a host takes the plugin for.
+    let instrument = features.iter().any(|f| f == "instrument");
     let have = |o: bool| if o { "yes" } else { "no" };
     r.check(
         "extensions",
-        ports.is_some() && params_ext.is_some() && state_ext.is_some(),
+        ports.is_some() && params_ext.is_some() && state_ext.is_some() && note_ports.is_some() == instrument,
         format!(
-            "audio-ports {}, params {}, state {}, configurable-audio-ports {}, latency {}, tail {}",
+            "audio-ports {}, note-ports {}, params {}, state {}, configurable-audio-ports {}, latency {}, tail {}",
             have(ports.is_some()),
+            have(note_ports.is_some()),
             have(params_ext.is_some()),
             have(state_ext.is_some()),
             have(configurable.is_some()),
@@ -438,7 +508,7 @@ unsafe fn verify(path: &Path, r: &mut Report) {
     let n_out = (ports.count)(plugin, false);
     let in_ch = port_channels(plugin, ports, true);
     let out_ch = port_channels(plugin, ports, false);
-    let channels = in_ch.unwrap_or(0) as usize;
+    let channels = if instrument { out_ch } else { in_ch }.unwrap_or(0) as usize;
     // A second input port is a sidechain: not the main port, mono or stereo.
     let mut key_info: AudioPortInfo = std::mem::zeroed();
     let key_ok = n_in == 2
@@ -448,7 +518,7 @@ unsafe fn verify(path: &Path, r: &mut Report) {
     let key_channels = if key_ok { key_info.channel_count as usize } else { 0 };
     r.check(
         "audio_ports",
-        (n_in == 1 || key_ok) && n_out == 1 && in_ch == out_ch && (1..=64).contains(&channels),
+        (if instrument { n_in == 0 && in_ch.is_none() } else { (n_in == 1 || key_ok) && in_ch == out_ch }) && n_out == 1 && (1..=64).contains(&channels),
         format!(
             "{} in, {} out, {:?} channels in and {:?} out{}",
             n_in,
@@ -460,6 +530,18 @@ unsafe fn verify(path: &Path, r: &mut Report) {
     );
     if channels == 0 {
         return;
+    }
+    if let Some(np) = note_ports {
+        let (n_in, n_out) = ((np.count)(plugin, true), (np.count)(plugin, false));
+        let mut info: NotePortInfo = std::mem::zeroed();
+        let got = (np.get)(plugin, 0, true, &mut info);
+        let bounded = !(np.get)(plugin, n_in, true, &mut std::mem::zeroed());
+        let dialects = info.supported_dialects;
+        r.check(
+            "note_ports",
+            got && bounded && n_in == 1 && dialects & NOTE_DIALECT_CLAP != 0 && dialects & info.preferred_dialect != 0 && info.preferred_dialect.count_ones() == 1,
+            format!("{} in, {} out, '{}' takes dialects {:#b} and prefers {:#b}", n_in, n_out, cstr(info.name.as_ptr()), dialects, info.preferred_dialect),
+        );
     }
 
     let params = match read_params(plugin, params_ext) {
@@ -530,19 +612,34 @@ unsafe fn verify(path: &Path, r: &mut Report) {
         return;
     }
 
-    // In place and out of place give the same audio from two fresh instances.
+    // Two fresh instances give the same audio: an effect in place and out of place, an instrument twice over.
     let second = create(factory, &host, &c_id);
     let same_ok = !second.is_null() && ((*second).init)(second) && ((*second).activate)(second, 48000.0, 32, 512) && ((*second).start_processing)(second);
-    let a = run_noise(plugin, channels, true, 8);
-    let b = if same_ok { run_noise(second, channels, false, 8) } else { Err("could not create a second instance".into()) };
+    const OFFSET: usize = 100;
+    let run = |p: *const Plugin, in_place: bool| if instrument { run_notes(p, channels, OFFSET as u32, 375) } else { run_noise(p, channels, in_place, 8) };
+    let before = if instrument { run_silence(plugin, channels) } else { 0.0 };
+    let a = run(plugin, true);
+    let b = if same_ok { run(second, false) } else { Err("could not create a second instance".into()) };
     match (&a, &b) {
         (Ok(a), Ok(b)) => {
             let finite = a.iter().chain(b.iter()).all(|c| c.iter().all(|v| v.is_finite()));
             let level_in = 20.0 * (0.25f32 / 3f32.sqrt()).log10();
             let level_out = rms_db(&a[0]);
-            r.check("process_finite", finite, format!("8 blocks of 256 frames on {} channels, channel 1 reads {:+.1} dB against {:+.1} dB in", channels, level_out, level_in));
+            let against = if instrument { "with every key played".to_string() } else { format!("against {:+.1} dB in", level_in) };
+            r.check("process_finite", finite, format!("{} blocks of 256 frames on {} channels, channel 1 reads {:+.1} dB {}", a[0].len() / 256, channels, level_out, against));
             let identical = a.iter().zip(b.iter()).all(|(x, y)| x.iter().zip(y).all(|(p, q)| (p - q).abs() <= 1e-6));
-            r.check("in_place_matches_out_of_place", identical, if identical { "the same audio either way" } else { "in-place and out-of-place output differ" });
+            if instrument {
+                r.check("two_instances_match", identical, if identical { "the same notes give the same audio" } else { "two instances played the same notes differently" });
+                let peak = |from: usize, to: usize| a.iter().flat_map(|c| &c[from..to]).fold(0f32, |m, v| m.max(v.abs()));
+                let (early, after) = (peak(0, OFFSET), peak(OFFSET, a[0].len()));
+                r.check(
+                    "notes",
+                    before < 1e-6 && early < 1e-6 && after > 1e-3,
+                    format!("peak {} before any note, {} in the {} frames before the notes' time, {} within 2 s after it", before, early, OFFSET, after),
+                );
+            } else {
+                r.check("in_place_matches_out_of_place", identical, if identical { "the same audio either way" } else { "in-place and out-of-place output differ" });
+            }
         }
         (Err(e), _) | (_, Err(e)) => {
             r.check("process_finite", false, e.clone());
@@ -556,7 +653,7 @@ unsafe fn verify(path: &Path, r: &mut Report) {
     // A sidechain is read: loud noise there, a little noise in the main input, and the output stays finite.
     if key_channels > 0 {
         const FRAMES: usize = 256;
-        let none = Events { items: Vec::new() };
+        let none = Events::default();
         let list = event_list(&none);
         let mut main = Audio::new(channels, FRAMES);
         let mut key = Audio::new(key_channels, FRAMES);
@@ -591,7 +688,7 @@ unsafe fn verify(path: &Path, r: &mut Report) {
     // A parameter event moves the value the host reads back.
     let writable: Vec<&Param> = params.iter().filter(|p| p.flags & PARAM_IS_READONLY == 0).collect();
     if let Some(p) = writable.first() {
-        let events = Events { items: vec![param_event(p.id, p.max)] };
+        let events = Events { items: vec![param_event(p.id, p.max)], ..Events::default() };
         let list = event_list(&events);
         let mut audio = Audio::new(channels, 64);
         let mut out = audio.buffer();
@@ -679,7 +776,7 @@ unsafe fn verify(path: &Path, r: &mut Report) {
     ((*plugin).deactivate)(plugin);
     if let Some(cfg) = configurable {
         let ask = |n: u32| AudioPortConfigurationRequest {
-            is_input: true,
+            is_input: !instrument,
             port_index: 0,
             channel_count: n,
             port_type: null(),
@@ -690,7 +787,7 @@ unsafe fn verify(path: &Path, r: &mut Report) {
         let target = if channels == 1 { 2 } else { 1 };
         let can = (cfg.can_apply_configuration)(plugin, &ask(target), 1);
         let applied = can && (cfg.apply_configuration)(plugin, &ask(target), 1);
-        let now = port_channels(plugin, ports, true);
+        let now = port_channels(plugin, ports, !instrument);
         let reread = read_params(plugin, params_ext);
         let mut ok = refuses_zero && refuses_many && applied && now == Some(target) && reread.is_ok();
         let mut detail = format!(
@@ -702,7 +799,8 @@ unsafe fn verify(path: &Path, r: &mut Report) {
         );
         if ok {
             if ((*plugin).activate)(plugin, 44100.0, 32, 256) && ((*plugin).start_processing)(plugin) {
-                match run_noise(plugin, target as usize, true, 4) {
+                let ran = if instrument { run_notes(plugin, target as usize, 0, 4) } else { run_noise(plugin, target as usize, true, 4) };
+                match ran {
                     Ok(out) => {
                         let finite = out.iter().all(|c| c.iter().all(|v| v.is_finite()));
                         ok = finite;

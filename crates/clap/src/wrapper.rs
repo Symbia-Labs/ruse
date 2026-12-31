@@ -6,6 +6,10 @@
 //!
 //! The wrapper exposes the plugin's first input bus as one CLAP audio port in and one out. Parameters
 //! that are per-channel appear as one CLAP parameter for each channel.
+//!
+//! An instrument has no audio input port. It has one note port instead, which takes CLAP notes and MIDI, and
+//! both reach the plugin as MIDI messages at the frame they fall on. CLAP's note expressions and its per-note
+//! modulation have no place in MIDI and are left out, and the wrapper sends the host no note-end events.
 
 use crate::abi::*;
 use ruse_core::{
@@ -155,6 +159,8 @@ trait Inner: Send {
     fn prepare(&mut self, setup: &Setup);
     fn process(&mut self, channels: &mut [&mut [f32]], ctx: &ProcessContext);
     fn process_with_sidechain(&mut self, channels: &mut [&mut [f32]], sidechain: &[&[f32]], ctx: &ProcessContext);
+    fn is_instrument(&self) -> bool;
+    fn midi(&mut self, status: u8, data1: u8, data2: u8, offset: u32);
     fn latency(&self) -> u32;
     fn tail(&self) -> u32;
     fn extension(&self) -> Option<Arc<dyn Extension>>;
@@ -179,6 +185,12 @@ impl<P: RusePlugin> Inner for P {
     fn process_with_sidechain(&mut self, channels: &mut [&mut [f32]], sidechain: &[&[f32]], ctx: &ProcessContext) {
         RusePlugin::process_with_sidechain(self, channels, sidechain, ctx)
     }
+    fn is_instrument(&self) -> bool {
+        RusePlugin::is_instrument(self)
+    }
+    fn midi(&mut self, status: u8, data1: u8, data2: u8, offset: u32) {
+        RusePlugin::midi(self, status, data1, data2, offset)
+    }
     fn latency(&self) -> u32 {
         self.latency_samples()
     }
@@ -189,7 +201,8 @@ impl<P: RusePlugin> Inner for P {
 
 fn bounds(layout: &Layout) -> (u32, u32) {
     let top = MAX_CHANNELS as u32;
-    match layout.inputs.first().map(|b| b.channels) {
+    // An instrument has no input, so its output bus sets the range.
+    match layout.inputs.first().or(layout.outputs.first()).map(|b| b.channels) {
         Some(Channels::Fixed(n)) => (n.clamp(1, top), n.clamp(1, top)),
         Some(Channels::Range { min, max }) => (min.clamp(1, top), max.clamp(min.clamp(1, top), top)),
         _ => (1, top),
@@ -252,6 +265,8 @@ struct Wrapper {
     ext: Option<Arc<dyn Extension>>,
     min_channels: u32,
     max_channels: u32,
+    /// An instrument has a note port and no audio input.
+    instrument: bool,
     /// The layout, kept so the sidechain's channel count can follow the main bus's.
     layout: Layout,
     channels: AtomicU32,
@@ -280,6 +295,7 @@ unsafe fn wrapper<'a>(plugin: *const Plugin) -> &'a Wrapper {
 impl Wrapper {
     unsafe fn create(desc: *const PluginDescriptor, host: *const Host, inner: Box<dyn Inner>, id: &str) -> *const Plugin {
         let layout = inner.layout();
+        let instrument = inner.is_instrument();
         let (min, max) = bounds(&layout);
         let channels = if (min..=max).contains(&2) { 2 } else { min };
         let params = inner.params();
@@ -317,6 +333,7 @@ impl Wrapper {
             ext,
             min_channels: min,
             max_channels: max,
+            instrument,
             layout,
             channels: AtomicU32::new(channels),
             sample_rate: AtomicU64::new(48000f64.to_bits()),
@@ -444,6 +461,45 @@ impl Wrapper {
         changed
     }
 
+    /// Hands the plugin the notes and MIDI in a list, in its order, each at its frame in a block of `frames`. Runs
+    /// on the audio thread and never allocates.
+    unsafe fn play_events(&self, inner: &mut dyn Inner, events: *const InputEvents, frames: u32) {
+        if events.is_null() {
+            return;
+        }
+        for i in 0..((*events).size)(events) {
+            let header = ((*events).get)(events, i);
+            if header.is_null() || (*header).space_id != EVENT_SPACE_CORE {
+                continue;
+            }
+            let h = &*header;
+            let offset = h.time.min(frames.saturating_sub(1));
+            match h.type_ {
+                EVENT_NOTE_ON | EVENT_NOTE_OFF | EVENT_NOTE_CHOKE if h.size as usize >= size_of::<EventNote>() => {
+                    // SAFETY: the type and the size say the header starts an EventNote.
+                    let e = &*(header as *const EventNote);
+                    if e.port_index > 0 {
+                        continue;
+                    }
+                    // A note on has to name its key.
+                    let Some((status, data1, data2)) = note_message(h.type_, e) else { continue };
+                    let channels = if e.channel < 0 { 0..=15 } else { (e.channel as u8 & 15)..=(e.channel as u8 & 15) };
+                    for channel in channels {
+                        inner.midi(status | channel, data1, data2, offset);
+                    }
+                }
+                EVENT_MIDI if h.size as usize >= size_of::<EventMidi>() => {
+                    // SAFETY: as above, for an EventMidi.
+                    let e = &*(header as *const EventMidi);
+                    if e.port_index == 0 && (0x80..0xF0).contains(&e.data[0]) {
+                        inner.midi(e.data[0], e.data[1] & 0x7F, e.data[2] & 0x7F, offset);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
     /// Sends the host the current value of every parameter written from outside it since the last call. Runs in
     /// `process` and `flush`, the two places CLAP takes a plugin's own changes, and never allocates. A value the
     /// host has no room for stays marked for the next call.
@@ -484,6 +540,25 @@ impl Wrapper {
                 bits &= bits - 1;
             }
         }
+    }
+}
+
+/// A CLAP note event as a MIDI status without its channel, and two data bytes. A key of -1 means every key, which
+/// MIDI says with All Notes Off for a release and All Sound Off for a choke. MIDI has no way to cut one key short,
+/// so a choke of one key is a release.
+fn note_message(type_: u16, e: &EventNote) -> Option<(u8, u8, u8)> {
+    // A velocity that isn't a number becomes 0 here.
+    let velocity = (e.velocity * 127.0).round().clamp(0.0, 127.0) as u8;
+    let key = e.key.clamp(0, 127) as u8;
+    match (type_, e.key) {
+        (_, 128..) => None,
+        // Velocity 0 would turn the note off.
+        (EVENT_NOTE_ON, 0..) => Some((0x90, key, velocity.max(1))),
+        (EVENT_NOTE_ON, _) => None,
+        (EVENT_NOTE_CHOKE, ..0) => Some((0xB0, 120, 0)),
+        (_, ..0) => Some((0xB0, 123, 0)),
+        (EVENT_NOTE_OFF, _) => Some((0x80, key, velocity)),
+        _ => Some((0x80, key, 0)),
     }
 }
 
@@ -557,6 +632,9 @@ unsafe fn process_block(w: &Wrapper, pr: &Process) -> i32 {
     }
     w.report_changes(pr.out_events);
     let frames = pr.frames_count as usize;
+    if w.instrument {
+        w.play_events(&mut **w.inner.get(), pr.in_events, pr.frames_count);
+    }
     if frames == 0 {
         return PROCESS_CONTINUE;
     }
@@ -568,7 +646,7 @@ unsafe fn process_block(w: &Wrapper, pr: &Process) -> i32 {
     if out.data32.is_null() || n == 0 || n > MAX_CHANNELS || n != w.channel_count() {
         return PROCESS_ERROR;
     }
-    let input = if pr.audio_inputs.is_null() || pr.audio_inputs_count == 0 {
+    let input = if w.instrument || pr.audio_inputs.is_null() || pr.audio_inputs_count == 0 {
         None
     } else {
         Some(&*pr.audio_inputs)
@@ -642,8 +720,15 @@ unsafe fn process_block(w: &Wrapper, pr: &Process) -> i32 {
     PROCESS_CONTINUE
 }
 
-unsafe extern "C" fn plugin_get_extension(_plugin: *const Plugin, id: *const c_char) -> *const c_void {
-    if is_id(id, EXT_AUDIO_PORTS) {
+unsafe extern "C" fn plugin_get_extension(plugin: *const Plugin, id: *const c_char) -> *const c_void {
+    if is_id(id, EXT_NOTE_PORTS) {
+        // An effect takes no notes, so it doesn't have the extension.
+        if wrapper(plugin).instrument {
+            &NOTE_PORTS as *const PluginNotePorts as *const c_void
+        } else {
+            null()
+        }
+    } else if is_id(id, EXT_AUDIO_PORTS) {
         &AUDIO_PORTS as *const PluginAudioPorts as *const c_void
     } else if is_id(id, EXT_CONFIGURABLE_AUDIO_PORTS) || is_id(id, EXT_CONFIGURABLE_AUDIO_PORTS_COMPAT) {
         &CONFIGURABLE_PORTS as *const PluginConfigurableAudioPorts as *const c_void
@@ -682,10 +767,11 @@ static AUDIO_PORTS: PluginAudioPorts = PluginAudioPorts {
 };
 
 unsafe extern "C" fn ports_count(plugin: *const Plugin, is_input: bool) -> u32 {
-    if is_input && wrapper(plugin).layout.sidechain().is_some() {
-        2
-    } else {
-        1
+    let w = wrapper(plugin);
+    match is_input {
+        true if w.instrument => 0,
+        true if w.layout.sidechain().is_some() => 2,
+        _ => 1,
     }
 }
 
@@ -712,7 +798,7 @@ unsafe extern "C" fn ports_get(plugin: *const Plugin, index: u32, is_input: bool
         info.in_place_pair = INVALID_ID;
         return true;
     }
-    if index != 0 {
+    if index != 0 || (is_input && w.instrument) {
         return false;
     }
     info.id = 0;
@@ -724,7 +810,31 @@ unsafe extern "C" fn ports_get(plugin: *const Plugin, index: u32, is_input: bool
         2 => PORT_STEREO.as_ptr() as *const c_char,
         _ => null(),
     };
-    info.in_place_pair = 0;
+    info.in_place_pair = if w.instrument { INVALID_ID } else { 0 };
+    true
+}
+
+// Note ports, for an instrument.
+
+static NOTE_PORTS: PluginNotePorts = PluginNotePorts {
+    count: note_ports_count,
+    get: note_ports_get,
+};
+
+unsafe extern "C" fn note_ports_count(_plugin: *const Plugin, is_input: bool) -> u32 {
+    is_input as u32
+}
+
+unsafe extern "C" fn note_ports_get(_plugin: *const Plugin, index: u32, is_input: bool, info: *mut NotePortInfo) -> bool {
+    if info.is_null() || index != 0 || !is_input {
+        return false;
+    }
+    let info = &mut *info;
+    info.id = 0;
+    info.supported_dialects = NOTE_DIALECT_CLAP | NOTE_DIALECT_MIDI;
+    // MIDI also carries the controllers and the pitch bend.
+    info.preferred_dialect = NOTE_DIALECT_MIDI;
+    copy_str(info.name.as_mut_ptr(), NAME_SIZE, "Notes");
     true
 }
 
@@ -746,7 +856,7 @@ unsafe fn requested_channels(w: &Wrapper, requests: *const AudioPortConfiguratio
             key = Some(r.channel_count);
             continue;
         }
-        if r.port_index != 0 || r.channel_count < w.min_channels || r.channel_count > w.max_channels {
+        if r.port_index != 0 || (r.is_input && w.instrument) || r.channel_count < w.min_channels || r.channel_count > w.max_channels {
             return None;
         }
         match wanted {

@@ -34,11 +34,14 @@ static void host_noop(const clap_host_t *h) { (void)h; }
 typedef struct {
    clap_event_param_value_t ev[4];
    uint32_t                 n;
+   // Sent alone when it is set.
+   const clap_event_note_t *note;
 } EventList;
 
-static uint32_t in_size(const clap_input_events_t *l) { return ((EventList *)l->ctx)->n; }
+static uint32_t in_size(const clap_input_events_t *l) { return ((EventList *)l->ctx)->note ? 1 : ((EventList *)l->ctx)->n; }
 static const clap_event_header_t *in_get(const clap_input_events_t *l, uint32_t i) {
-   return &((EventList *)l->ctx)->ev[i].header;
+   const EventList *e = l->ctx;
+   return e->note ? &e->note->header : &e->ev[i].header;
 }
 static bool out_push(const clap_output_events_t *l, const clap_event_header_t *e) {
    (void)l;
@@ -96,10 +99,18 @@ int main(int argc, char **argv) {
    CHECK(p->init(p), "plugin init");
 
    const clap_plugin_audio_ports_t *ports = p->get_extension(p, CLAP_EXT_AUDIO_PORTS);
-   CHECK(ports && ports->count(p, true) == 1 && ports->count(p, false) == 1, "one audio port in and one out");
+   const clap_plugin_note_ports_t *note_ports = p->get_extension(p, CLAP_EXT_NOTE_PORTS);
+   bool instrument = note_ports != NULL;
+   CHECK(ports && ports->count(p, true) == !instrument && ports->count(p, false) == 1, "%d audio port(s) in and one out", !instrument);
+   if (instrument) {
+      clap_note_port_info_t ni;
+      memset(&ni, 0, sizeof ni);
+      CHECK(note_ports->count(p, true) == 1 && note_ports->get(p, 0, true, &ni) && (ni.supported_dialects & CLAP_NOTE_DIALECT_CLAP),
+            "note port: id %u name %s dialects %#x prefers %#x", ni.id, ni.name, ni.supported_dialects, ni.preferred_dialect);
+   }
    clap_audio_port_info_t pi;
    memset(&pi, 0, sizeof pi);
-   CHECK(ports->get(p, 0, true, &pi), "port info: id %u name %s channels %u flags %u in_place_pair %u", pi.id, pi.name,
+   CHECK(ports->get(p, 0, !instrument, &pi), "port info: id %u name %s channels %u flags %u in_place_pair %u", pi.id, pi.name,
          pi.channel_count, pi.flags, pi.in_place_pair);
    uint32_t channels = pi.channel_count;
 
@@ -140,13 +151,27 @@ int main(int argc, char **argv) {
    memset(&events, 0, sizeof events);
    clap_input_events_t  in_events = {&events, in_size, in_get};
    clap_output_events_t out_events = {NULL, out_push};
-   clap_process_t       pr = {0, frames, NULL, &ib, &ob, 1, 1, &in_events, &out_events};
+   clap_process_t       pr = {0, frames, NULL, instrument ? NULL : &ib, &ob, !instrument, 1, &in_events, &out_events};
    clap_process_status  st = p->process(p, &pr);
    CHECK(st != CLAP_PROCESS_ERROR, "process status %d", st);
    int finite = 1;
    for (uint32_t c = 0; c < channels; c++)
       for (uint32_t i = 0; i < frames; i++) finite &= isfinite(out[c][i]);
    CHECK(finite, "output is finite on %u channels", channels);
+
+   if (instrument) {
+      // One note on the kick drum's key, at the start of the block.
+      clap_event_note_t on = {{sizeof on, 0, CLAP_CORE_EVENT_SPACE_ID, CLAP_EVENT_NOTE_ON, 0}, -1, 0, 0, 36, 1.0};
+      float before = 0, after = 0;
+      for (uint32_t i = 0; i < frames; i++) before = fmaxf(before, fabsf(out[0][i]));
+      events.note = &on;
+      for (int b = 0; b < 100; b++) {
+         st = p->process(p, &pr);
+         events.note = NULL;
+         for (uint32_t i = 0; i < frames; i++) after = fmaxf(after, fabsf(out[0][i]));
+      }
+      CHECK(st != CLAP_PROCESS_ERROR && before == 0 && after > 0.001f, "peak %g before a note and %g after it", before, after);
+   }
 
    if (first_writable != CLAP_INVALID_ID) {
       events.n = 1;

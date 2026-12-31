@@ -45,8 +45,11 @@ impl Layout {
     }
 
     /// Whether the plugin runs with `n` channels in and out on its main bus, with the sidechain, when it has one,
-    /// at the count `sidechain_channels` gives.
+    /// at the count `sidechain_channels` gives. An instrument has no input, so only its output counts.
     pub fn accepts_main(&self, n: u32) -> bool {
+        if self.inputs.is_empty() {
+            return self.accepts(&[], &[n]);
+        }
         match self.sidechain_channels(n) {
             Some(k) => self.accepts(&[n, k], &[n]),
             None => self.accepts(&[n], &[n]),
@@ -121,5 +124,18 @@ mod tests {
         assert!(!DUCKER.accepts_main(9));
         assert!(!DUCKER.accepts(&[2], &[2]), "the sidechain bus is part of the layout");
         assert!(TAPE.accepts_main(24));
+    }
+
+    #[test]
+    fn an_instrument_is_asked_about_its_output_only() {
+        const SYNTH: Layout = Layout {
+            inputs: &[],
+            outputs: &[BusInfo {
+                name: "Main",
+                channels: Channels::Range { min: 1, max: 2 },
+            }],
+        };
+        assert!(SYNTH.accepts_main(1) && SYNTH.accepts_main(2));
+        assert!(!SYNTH.accepts_main(3));
     }
 }

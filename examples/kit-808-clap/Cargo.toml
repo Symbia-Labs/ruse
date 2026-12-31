@@ -1,0 +1,13 @@
+[package]
+name = "plugin-kit-808-clap"
+version = "0.0.1"
+edition = "2021"
+license = "MIT"
+
+[lib]
+name = "kit_808_clap"
+crate-type = ["cdylib"]
+
+[dependencies]
+ruse-clap = { workspace = true }
+plugin-kit-808 = { path = "../kit-808" }

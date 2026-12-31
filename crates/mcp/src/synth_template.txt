@@ -1,0 +1,140 @@
+//! The signal processing of this instrument. RUSE generates the rest of the crate.
+//!
+//! This starting point is a sine for each key with a short attack and release. midi() queues each message with
+//! the frame it falls on, and process() acts on it there, so a note starts on time at any block size.
+
+use crate::Params;
+use ruse_core::{ProcessContext, Setup};
+use std::f32::consts::TAU;
+
+const VOICES: usize = 16;
+const QUEUE: usize = 512;
+const ATTACK_S: f32 = 0.005;
+const RELEASE_S: f32 = 0.2;
+
+#[derive(Clone, Copy, Default)]
+struct Voice {
+    key: u8,
+    /// Whether the key is still down.
+    held: bool,
+    velocity: f32,
+    phase: f32,
+    step: f32,
+    level: f32,
+    /// Counts up with each note, so the oldest voice is the one to reuse.
+    age: u64,
+}
+
+pub struct State {
+    rate: f32,
+    voices: [Voice; VOICES],
+    queue: Vec<(u32, u8, u8, u8)>,
+    notes: u64,
+}
+
+impl State {
+    pub fn new() -> Self {
+        State {
+            rate: 48_000.0,
+            voices: [Voice::default(); VOICES],
+            queue: Vec::with_capacity(QUEUE),
+            notes: 0,
+        }
+    }
+
+    /// Runs before the audio starts and may allocate.
+    pub fn prepare(&mut self, setup: &Setup) {
+        self.rate = setup.sample_rate;
+        self.voices = [Voice::default(); VOICES];
+        self.queue.clear();
+    }
+
+    /// Samples of delay the plugin adds.
+    pub fn latency_samples(&self) -> u32 {
+        0
+    }
+
+    /// Samples the plugin keeps sounding after the last note is released.
+    pub fn tail_samples(&self) -> u32 {
+        (RELEASE_S * self.rate) as u32
+    }
+
+    /// One MIDI message, `offset` frames into the next block. Audio thread: no allocation, no locks.
+    pub fn midi(&mut self, status: u8, data1: u8, data2: u8, offset: u32) {
+        if self.queue.len() < QUEUE {
+            self.queue.push((offset, status, data1, data2));
+        }
+    }
+
+    fn act(&mut self, status: u8, data1: u8, data2: u8) {
+        match status & 0xF0 {
+            0x90 if data2 > 0 => {
+                self.notes += 1;
+                let hz = 440.0 * 2f32.powf((data1 as f32 - 69.0) / 12.0);
+                // A silent voice when there is one, otherwise the oldest.
+                let Some(v) = self.voices.iter_mut().min_by_key(|v| if v.level == 0.0 { 0 } else { v.age }) else {
+                    return;
+                };
+                *v = Voice {
+                    key: data1,
+                    held: true,
+                    velocity: data2 as f32 / 127.0,
+                    phase: 0.0,
+                    step: hz / self.rate,
+                    level: 0.0,
+                    age: self.notes,
+                };
+            }
+            // A note-on with velocity 0 is a note-off.
+            0x80 | 0x90 => {
+                for v in self.voices.iter_mut().filter(|v| v.key == data1) {
+                    v.held = false;
+                }
+            }
+            // All Sound Off and All Notes Off.
+            0xB0 if data1 == 120 => self.voices = [Voice::default(); VOICES],
+            0xB0 if data1 == 123 => {
+                for v in self.voices.iter_mut() {
+                    v.held = false;
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Runs on the audio thread, one slice per channel, each starting silent. No allocation, no locks.
+    pub fn process(&mut self, p: &Params, channels: &mut [&mut [f32]], _ctx: &ProcessContext) {
+        let _ = p;
+        let frames = channels.first().map_or(0, |c| c.len());
+        let up = 1.0 / (ATTACK_S * self.rate);
+        let down = 1.0 / (RELEASE_S * self.rate);
+        let mut next = 0;
+        for i in 0..frames {
+            while let Some(&(offset, status, data1, data2)) = self.queue.get(next) {
+                if offset as usize > i {
+                    break;
+                }
+                self.act(status, data1, data2);
+                next += 1;
+            }
+            let mut sum = 0.0;
+            for v in self.voices.iter_mut() {
+                v.level = if v.held { (v.level + up).min(1.0) } else { (v.level - down).max(0.0) };
+                if v.level > 0.0 {
+                    v.phase = (v.phase + v.step).fract();
+                    sum += (v.phase * TAU).sin() * v.level * v.velocity;
+                }
+            }
+            for ch in channels.iter_mut() {
+                ch[i] = sum * 0.15;
+            }
+        }
+        self.queue.clear();
+    }
+}
+
+impl Default for State {
+    fn default() -> Self {
+        Self::new()
+    }
+}

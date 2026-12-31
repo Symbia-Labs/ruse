@@ -4,7 +4,7 @@
 
 | Tool | What it does |
 |---|---|
-| `create_plugin` | Creates a plugin from a name, a description, a list of parameters and, optionally, a graph |
+| `create_plugin` | Creates an effect or an instrument from a name, a description, a list of parameters and, optionally for an effect, a graph |
 | `update_plugin` | Changes the parameters, channel range, description or package settings, and regenerates the code |
 | `list_blocks` | Describes the graph format, the expressions and every block, with ranges and defaults |
 | `set_graph` | Sets the signal path as a graph of blocks, checks it against the parameters and builds. No code to write |
@@ -12,7 +12,7 @@
 | `read_dsp` | Returns the current `dsp.rs` and the accessor each parameter has |
 | `build` | Builds the plugin and reports compiler output |
 | `check` | Runs the [gates](gates.md) every plugin must pass |
-| `render` | Plays a test signal or a WAV file through the plugin and reports levels and octave bands before and after. A plugin with a sidechain takes a second signal or WAV file there |
+| `render` | Plays a test signal or a WAV file through the plugin and reports levels and octave bands before and after. A plugin with a sidechain takes a second signal or WAV file there. An instrument plays `notes` instead |
 | `describe` | Returns the plugin's parameter description as JSON |
 | `package_plugin` | Builds CLAP and Audio Unit bundles, checks them, and installs them when asked. See [packaging.md](packaging.md) |
 | `list_plugins` | Lists the plugins in the workspace and its examples |
@@ -22,7 +22,7 @@
 | `live_label` | Names a running instance, such as after its track, so the other live tools find it by that name |
 | `live_host` | Drives a Plugin Host instance: lists installed effects, loads one, reads and sets its parameters by name |
 
-The agent never writes a parameter declaration or glue code. RUSE generates both from the plugin's `manifest.json`. Most plugins need no code at all, because their signal path is a [graph](graph-format.md) of [blocks](blocks.md). For the rest, the agent writes `dsp.rs`, where each parameter arrives through an accessor such as `p.drive()`.
+The agent never writes a parameter declaration or glue code. RUSE generates both from the plugin's `manifest.json`. Most plugins need no code at all, because their signal path is a [graph](graph-format.md) of [blocks](blocks.md). For the rest, the agent writes `dsp.rs`, where each parameter arrives through an accessor such as `p.drive()`. An instrument is always written this way, and its `State::midi` gets each MIDI message with the frame of the next block it falls on.
 
 ## Commands
 

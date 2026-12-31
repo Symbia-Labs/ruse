@@ -6,11 +6,23 @@ Each release lists what changed for people building plugins with RUSE. A change 
 
 ### Framework
 
+- Instruments go through the same tools as effects. `create_plugin` with `"type": "instrument"` makes a plugin that plays MIDI and has no audio input. It starts as a playable sine synth in `dsp.rs`, where `State::midi` gets each message with the frame it falls on, and `write_dsp` takes it from there. A graph still has no MIDI input or voices, so an instrument needs its own `dsp.rs`. A plugin's type is fixed once it is made.
+- The gates play notes. An instrument passes the same seven gates as an effect, with notes in place of a test signal, and an eighth, `plays_notes`: it is silent until a note, starts it no earlier than its frame, sounds on at least one key, and stops when told to.
+- `render` takes `notes` for an instrument, such as `36,38:0.5,60:1:0.25:100` for a key, a start, a length and a velocity. The render program has the same as `--notes`.
+- `ruse-web`, a new crate, runs a plugin as a WebAssembly module, such as in a browser's audio worklet. `ruse_web::export_web!(MyPlugin)` is the whole wrapper, the module imports nothing, and it handles effects and instruments of one or two channels. `examples/kit-808-web` builds RUSE 808 with it. `package_plugin` makes no web builds.
 - Live control lists every plugin in a host. Two different RUSE plugins in one process could claim the same instance id, and the later one overwrote the earlier one's file, so the earlier one dropped out of `live_instances`. Removing either plugin then deleted the file for both. An id is now the process id and the instance's port, such as `4211-52144`. Plugins packaged with 0.3.0 keep the old ids until you package them again.
 
 ### Packaging
 
+- `package_plugin` packages instruments, as CLAP and as an Audio Unit music device (`aumu`), and puts `instrument` among the plugin's features. `ruse-au-verify` and `ruse-clap-verify` play notes to an instrument. `ruse-au-verify` takes the component's type as an optional last argument, and `aufx` is the default.
+- The CLAP wrapper takes notes. An instrument has a note port that accepts CLAP notes and MIDI, both reach `Plugin::midi` at the frame they fall on, and it has no audio input port. Note expressions and per-note modulation are left out, a choke of one key arrives as a note off, and the wrapper sends no note-end events.
+- An instrument's `manifest.json` is format 2 and has a `type`. An effect's stays format 1, so earlier versions still read it.
+- RUSE 808 is now a plugin like the others, with a manifest, and `package_plugin` builds it for both formats. `examples/kit-808-au/bundle.sh` is gone. Its sound, its Audio Unit codes and its parameter ids are the same as before.
 - A plugin can use crates of its own. `package_plugin`, `update_plugin` and `set_graph` rewrite the plugin's `Cargo.toml`, and they now keep the entries you added under `[dependencies]`. Before, they dropped them and the plugin stopped building.
+
+### Known limits
+
+- Instruments are tested by the gates, the verifiers and `auval`, not yet in a DAW.
 
 ## 0.3.0 (2026-12-27)
 

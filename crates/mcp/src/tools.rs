@@ -27,12 +27,13 @@ const PARAM_SCHEMA: &str = r#"{"type":"object","properties":{
 
 const TOOLS: &str = r#"[
 {"name":"list_plugins","description":"List the plugins in this RUSE workspace with their descriptions.","inputSchema":{"type":"object","properties":{}}},
-{"name":"create_plugin","description":"Create a new plugin from a description of its parameters. RUSE generates the whole crate. The only file left to write is the signal processing, src/dsp.rs, through write_dsp. The result lists the accessor each parameter gets, such as p.drive(). The new plugin starts out passing audio through unchanged.","inputSchema":{"type":"object","properties":{
+{"name":"create_plugin","description":"Create a new plugin from a description of its parameters. RUSE generates the whole crate. The only file left to write is the signal processing, src/dsp.rs, through write_dsp. The result lists the accessor each parameter gets, such as p.drive(). A new effect starts out passing audio through unchanged. With type set to instrument, the plugin has no audio input and plays the MIDI it is sent, and it starts out as a sine for each key.","inputSchema":{"type":"object","properties":{
 "name":{"type":"string","description":"Lowercase letters, digits and hyphens, such as warm-saturator."},
+"type":{"type":"string","enum":["effect","instrument"],"description":"Defaults to effect. An instrument plays MIDI, has no audio input, and is written through write_dsp, because a graph has no MIDI input. It cannot be changed later."},
 "title":{"type":"string","description":"The name a person sees. Defaults to the name in title case."},
 "description":{"type":"string","description":"One or two sentences on what the plugin does."},
 "channels_min":{"type":"integer","description":"Fewest channels accepted. Defaults to 1."},
-"channels_max":{"type":"integer","description":"Most channels accepted, up to 64. Defaults to 64."},
+"channels_max":{"type":"integer","description":"Most channels accepted, up to 64. Defaults to 64, and to 2 for an instrument."},
 "parameters":{"type":"array","items":@PARAM@,"description":"Every parameter the plugin has. May be empty."},
 "graph":{"type":"object","description":"Optional. The signal path as a graph of ready-made blocks, instead of writing dsp.rs. See list_blocks."}
 },"required":["name","description","parameters"]}},
@@ -48,24 +49,25 @@ const TOOLS: &str = r#"[
 {"name":"list_blocks","description":"Describe how to assemble a plugin from ready-made blocks without writing code: the graph format, the expression language that binds a block's arguments to the plugin's parameters, and every block with its arguments, ranges and defaults. The blocks cover filters, parametric and harmonic equalizers, compressors, limiters, gates and expanders, saturation and waveshaping, bitcrushing, delay, chorus and flanger, reverb, pitch shifting with formant control, tremolo, mid/side, and tone and noise generators. Nodes split bands, oversample, run feedback loops, multiply and tap. Read it before set_graph.","inputSchema":{"type":"object","properties":{}}},
 {"name":"set_graph","description":"Set a plugin's signal path as a graph of ready-made blocks, with no code to write. The graph is checked against the plugin's parameters, saved in manifest.json, turned into src/dsp.rs and built. Block arguments follow parameters through expressions, so a Drive knob can set a gain and a Tone knob a cutoff. The plugin must already exist with its parameters declared. Anything the blocks cannot do still goes through write_dsp. Pass null as the graph to go back to writing dsp.rs by hand. Call list_blocks for the format.","inputSchema":{"type":"object","properties":{"name":{"type":"string"},"graph":{"type":["object","null"],"description":"A node, with an optional modulators list. See list_blocks."}},"required":["name","graph"]}},
 {"name":"read_dsp","description":"Return the current signal processing source, src/dsp.rs, and the accessor each parameter has.","inputSchema":{"type":"object","properties":{"name":{"type":"string"}},"required":["name"]}},
-{"name":"write_dsp","description":"Replace the signal processing, src/dsp.rs, with new source and build it. The file defines `pub struct State` with new(), prepare(&mut self, &Setup), latency_samples(), tail_samples() and process(&mut self, &Params, &mut [&mut [f32]], &ProcessContext). process runs on the audio thread, once per block, with one slice per channel, in place. It must not allocate, lock or block, so keep every buffer in State and size it in prepare. Per-channel memory such as filter state lives in State and is sized from setup.channels. Unsafe code is refused. The previous file is kept as dsp.rs.prev. The result is the build output.","inputSchema":{"type":"object","properties":{"name":{"type":"string"},"source":{"type":"string","description":"The complete contents of dsp.rs."}},"required":["name","source"]}},
+{"name":"write_dsp","description":"Replace the signal processing, src/dsp.rs, with new source and build it. The file defines `pub struct State` with new(), prepare(&mut self, &Setup), latency_samples(), tail_samples() and process(&mut self, &Params, &mut [&mut [f32]], &ProcessContext). process runs on the audio thread, once per block, with one slice per channel, in place. It must not allocate, lock or block, so keep every buffer in State and size it in prepare. Per-channel memory such as filter state lives in State and is sized from setup.channels. An instrument's State also has midi(&mut self, status: u8, data1: u8, data2: u8, offset: u32), called on the audio thread before process for each MIDI message, with the frame of the next block it falls on. Its slices start silent. Act on each message at its offset, release on a note-off and on a note-on with velocity 0, and stop on All Notes Off and All Sound Off, controllers 123 and 120. Unsafe code is refused. The previous file is kept as dsp.rs.prev. The result is the build output.","inputSchema":{"type":"object","properties":{"name":{"type":"string"},"source":{"type":"string","description":"The complete contents of dsp.rs."}},"required":["name","source"]}},
 {"name":"build","description":"Build the plugin and report compiler errors and warnings.","inputSchema":{"type":"object","properties":{"name":{"type":"string"}},"required":["name"]}},
-{"name":"check","description":"Run the gates every plugin must pass. They cover the channel layout, parameter descriptions, finite output with every parameter at its minimum and maximum, no more than 30 dB of gain at any combination of settings, no allocation in process, identical output from two fresh instances, and output that does not depend on the host's block size. Each failing gate comes with a hint on how to fix it.","inputSchema":{"type":"object","properties":{"name":{"type":"string"}},"required":["name"]}},
-{"name":"package_plugin","description":"Package a plugin as a CLAP plugin, an Audio Unit or both, so a DAW can load it. The Audio Unit is a macOS v2 effect, which Logic, GarageBand and other hosts load. RUSE saves the settings given here in manifest.json, generates the packaging crate, builds the shared library in release mode, assembles each bundle (.clap or .component) under the plugin's dist folder and signs it ad hoc on macOS. It then loads the bundle the way a host does and checks it. The check covers the entry or factory, ports or formats, parameters and their text, processing, parameter changes, state save and load, and changing the channel count. Later calls need only the name, because the settings persist. vendor is required the first time. Set install to true only when the person has asked for the plugin to be installed. It then copies each bundle into the user's plug-in folder, after every check has passed, and for an Audio Unit runs Apple's auval validator on the installed component. A plugin that fails the gates in check is not packaged.","inputSchema":{"type":"object","properties":{
+{"name":"check","description":"Run the gates every plugin must pass. They cover the channel layout, parameter descriptions, finite output with every parameter at its minimum and maximum, no more than 30 dB of gain at any combination of settings, no allocation in process, identical output from two fresh instances, and output that does not depend on the host's block size. An instrument is played notes instead of a signal, and also has to sound when played, stay silent until then and stop on All Sound Off. Each failing gate comes with a hint on how to fix it.","inputSchema":{"type":"object","properties":{"name":{"type":"string"}},"required":["name"]}},
+{"name":"package_plugin","description":"Package a plugin as a CLAP plugin, an Audio Unit or both, so a DAW can load it. The Audio Unit is a macOS v2 effect or, for an instrument, a v2 music device, which Logic, GarageBand and other hosts load. RUSE saves the settings given here in manifest.json, generates the packaging crate, builds the shared library in release mode, assembles each bundle (.clap or .component) under the plugin's dist folder and signs it ad hoc on macOS. It then loads the bundle the way a host does and checks it. The check covers the entry or factory, ports or formats, parameters and their text, processing, parameter changes, state save and load, and changing the channel count. Later calls need only the name, because the settings persist. vendor is required the first time. Set install to true only when the person has asked for the plugin to be installed. It then copies each bundle into the user's plug-in folder, after every check has passed, and for an Audio Unit runs Apple's auval validator on the installed component. A plugin that fails the gates in check is not packaged.","inputSchema":{"type":"object","properties":{
 "name":{"type":"string"},
 "vendor":{"type":"string","description":"The company or person a host shows beside the plugin."},
 "url":{"type":"string","description":"A web address for the plugin or its maker. Optional."},
 "version":{"type":"string","description":"Defaults to 0.0.1."},
 "id":{"type":"string","description":"The plugin's identity in reverse-domain style, such as com.example.warm-saturator. Defaults to the vendor and the plugin name joined by a dot."},
-"features":{"type":"array","items":{"type":"string"},"description":"CLAP feature names such as audio-effect, distortion, filter, delay or reverb. Defaults to audio-effect."},
+"features":{"type":"array","items":{"type":"string"},"description":"CLAP feature names such as audio-effect, distortion, filter, delay or reverb. Defaults to audio-effect, or instrument for an instrument."},
 "formats":{"type":"array","items":{"type":"string","enum":["clap","au"]},"description":"Which formats to build, clap, au or both. Defaults to clap and is saved."},
 "au_subtype":{"type":"string","description":"Four letters or digits that identify an Audio Unit, such as Wsat. Defaults to a code made from the plugin name."},
 "au_manufacturer":{"type":"string","description":"Four letters or digits with at least one capital that identify the maker of an Audio Unit, such as Symb. Defaults to a code made from the vendor."},
 "install":{"type":"boolean","description":"Copy each verified bundle into the user's plug-in folder, and validate an Audio Unit with auval. Defaults to false."}
 },"required":["name"]}},
-{"name":"render","description":"Run the plugin offline on a test signal or a WAV file and measure what it did. The result lists the parameter values, latency, input and output levels per channel, and octave-band levels before and after, so a filter, a gain change or a distortion shows up in numbers. The output is also written as a 32-bit float WAV file under the plugin's renders folder.","inputSchema":{"type":"object","properties":{
+{"name":"render","description":"Run the plugin offline on a test signal or a WAV file, or an instrument on notes, and measure what it did. The result lists the parameter values, latency, input and output levels per channel, and octave-band levels before and after, so a filter, a gain change or a distortion shows up in numbers. The output is also written as a 32-bit float WAV file under the plugin's renders folder.","inputSchema":{"type":"object","properties":{
 "name":{"type":"string"},
 "signal":{"type":"string","description":"silence, sine:HZ:DB, noise:DB, impulse:DB, sweep:DB or nyquist:DB. Defaults to noise:-18."},
+"notes":{"type":"string","description":"What an instrument plays, as KEY:START:LENGTH:VELOCITY separated by commas, with the times in seconds, such as 36,38:0.5,60:1:0.25:100. The start defaults to 0, the length to 0.5 and the velocity to 100. Without it, an instrument plays a short performance on keys 36 to 72."},
 "input_wav":{"type":"string","description":"Path to a WAV file to use instead of a generated signal."},
 "sidechain":{"type":"string","description":"What plays into the sidechain of a plugin that has one, in the same form as signal, such as sine:60:-6. Defaults to silence."},
 "sidechain_wav":{"type":"string","description":"Path to a WAV file to play into the sidechain instead."},
@@ -173,7 +175,7 @@ fn write_generated(dir: &Path, m: &Manifest) -> Result<(), String> {
         }
         None => {
             if existing.as_deref().is_none_or(|s| s.starts_with(gen::GRAPH_DSP_MARKER)) {
-                write_file(&dsp, &gen::dsp_template())?;
+                write_file(&dsp, &gen::dsp_template(m))?;
             }
         }
     }
@@ -325,6 +327,8 @@ fn create_plugin(ctx: &Ctx, args: &Json) -> Result<String, String> {
         build,
         if m.graph.is_some() {
             "The signal path is the graph you gave, so src/dsp.rs is generated. Next: check, then render."
+        } else if m.instrument {
+            "It plays a sine for each key until dsp.rs is written. Next: read_dsp to see how it takes MIDI, then write_dsp, check and render."
         } else {
             "Next: set_graph to assemble the signal path from blocks (list_blocks describes them), or write_dsp for code the blocks cannot do. Then check and render."
         }
@@ -341,8 +345,10 @@ fn update_plugin(ctx: &Ctx, args: &Json) -> Result<String, String> {
     let dir = plugin_dir(ctx, &name)?;
     let existing = json::parse(&std::fs::read_to_string(dir.join("manifest.json")).map_err(|e| e.to_string())?)?;
     let mut merged: Vec<(String, Json)> = vec![("name".to_string(), Json::str(&name))];
-    for key in ["format", "title", "description", "channels_min", "channels_max", "parameters", "package", "graph"] {
-        if let Some(v) = args.get(key).or_else(|| existing.get(key)) {
+    for key in ["format", "type", "title", "description", "channels_min", "channels_max", "parameters", "package", "graph"] {
+        // What a plugin is stays as it was made: an effect's dsp.rs has no MIDI, and an instrument's expects it.
+        let given = if key == "type" { None } else { args.get(key) };
+        if let Some(v) = given.or_else(|| existing.get(key)) {
             merged.push((key.to_string(), v.clone()));
         }
     }
@@ -397,9 +403,10 @@ fn list_plugins(ctx: &Ctx) -> Result<String, String> {
             if d.join("manifest.json").is_file() {
                 if let Ok(m) = read_manifest(&d) {
                     lines.push(format!(
-                        "{}: {}. {} parameters, {} to {} channels. In {}/.",
+                        "{}: {}. {}{} parameters, {} to {} channels. In {}/.",
                         m.name,
                         m.description.trim_end_matches('.'),
+                        if m.instrument { "Instrument, " } else { "" },
                         m.params.len(),
                         m.min_channels,
                         m.max_channels,
@@ -459,9 +466,10 @@ fn write_dsp(ctx: &Ctx, args: &Json) -> Result<String, String> {
 fn hint(gate: &str) -> &'static str {
     match gate {
         "construct" => "A parameter declaration was refused. Check each default is inside min and max, a log curve has min above zero, and a choice has two or more names.",
-        "layout" => "The plugin must accept the same channel count in and out for at least one of 1, 2, 6, 8, 24 or 64 channels. Check channels_min and channels_max.",
+        "plays_notes" => "The instrument did not play as a host expects. midi gets each message with the frame of the next block it falls on: queue it, and act on it at that frame inside process. Start a voice on a note-on, release it on a note-off and on a note-on with velocity 0, and stop every voice on controllers 123 (All Notes Off) and 120 (All Sound Off).",
+        "layout" => "The plugin must accept the same channel count in and out, or out alone for an instrument, for at least one of 1, 2, 6, 8, 24 or 64 channels. Check channels_min and channels_max.",
         "parameters_described" => "Give every parameter a name and a one-sentence description with update_plugin.",
-        "finite_at_extremes" => "Output went non-finite, or far louder than the input, at the settings named. Look for division by a parameter that can reach zero, log or sqrt of a negative, a filter whose coefficients blow up near Nyquist or at the lowest frequency, and feedback gain at or above 1. Feedback paths in a row multiply their gain, so several delays with feedback in one chain can build far past what each one alone would: give the later ones less feedback, lower the top of the feedback range, or end the chain with a limiter.",
+        "finite_at_extremes" => "Output went non-finite, or far louder than the input, at the settings named. Look for division by a parameter that can reach zero, log or sqrt of a negative, a filter whose coefficients blow up near Nyquist or at the lowest frequency, and feedback gain at or above 1. Feedback paths in a row multiply their gain, so several delays with feedback in one chain can build far past what each one alone would: give the later ones less feedback, lower the top of the feedback range, or end the chain with a limiter. An instrument is held to an output level instead: scale the voices so a ten-key chord stays under it, or limit their sum.",
         "no_alloc" => "process allocated. Remove Vec::new, vec!, push on a Vec that can grow, Box, String, format! and clone of a collection from process. Create buffers in prepare, size them from setup.channels and setup.max_block, and reuse them.",
         "repeatable" => "Two fresh instances disagreed. Look for random numbers seeded from the clock or a counter shared between instances, and for state that is not reset in new() and prepare().",
         "no_subnormals" => "Subnormal floats came out after the input went silent. A decaying filter or feedback state reaches them, and they can slow a processor to a crawl in a host that does not flush them. Zero a state when it falls below about 1e-20, once per block, or build the signal path from blocks, which do it already.",
@@ -539,6 +547,9 @@ fn render_plugin(ctx: &Ctx, args: &Json) -> Result<String, String> {
     let mut flags: Vec<String> = Vec::new();
     if let Some(s) = text_arg(args, "signal") {
         flags.extend(strings(&["--signal", s]));
+    }
+    if let Some(s) = text_arg(args, "notes") {
+        flags.extend(strings(&["--notes", s]));
     }
     if let Some(s) = text_arg(args, "input_wav") {
         flags.extend(strings(&["--in", s]));
@@ -795,6 +806,9 @@ fn package_plugin(ctx: &Ctx, args: &Json) -> Result<String, String> {
     if let Some(v) = text_arg(args, "au_manufacturer") {
         pkg.au_manufacturer = v.to_string();
     }
+    if m.instrument {
+        pkg.mark_instrument();
+    }
     pkg.complete(&name)?;
     m.package = Some(pkg.clone());
     write_generated(&dir, &m)?;
@@ -809,7 +823,7 @@ fn package_plugin(ctx: &Ctx, args: &Json) -> Result<String, String> {
     }
 
     let install = args.get("install").and_then(|v| v.as_bool()) == Some(true);
-    let mut text = format!("Packaged '{}'.\nSettings, saved in manifest.json: {}\n", name, package_summary(&pkg));
+    let mut text = format!("Packaged '{}'.\nSettings, saved in manifest.json: {}\n", name, package_summary(&m, &pkg));
     for format in &pkg.formats {
         let section = match format.as_str() {
             "clap" => package_clap(ctx, &name, &m, &pkg, install),
@@ -831,7 +845,28 @@ fn package_plugin(ctx: &Ctx, args: &Json) -> Result<String, String> {
     Ok(text)
 }
 
-fn package_summary(pkg: &Package) -> String {
+/// The Audio Unit type: a music device for an instrument, an effect for the rest.
+fn au_type(m: &Manifest) -> &'static str {
+    if m.instrument {
+        "aumu"
+    } else {
+        "aufx"
+    }
+}
+
+/// The categories Logic and other hosts list an Audio Unit under.
+fn au_tags(m: &Manifest, pkg: &Package) -> Vec<&'static str> {
+    if !m.instrument {
+        return vec!["Effects"];
+    }
+    let mut tags = vec!["Synthesizer"];
+    if pkg.features.iter().any(|f| f == "drum" || f == "drum-machine") {
+        tags.push("Drums");
+    }
+    tags
+}
+
+fn package_summary(m: &Manifest, pkg: &Package) -> String {
     let mut s = format!(
         "vendor {}, id {}, version {}, features {}, formats {}",
         pkg.vendor,
@@ -841,7 +876,7 @@ fn package_summary(pkg: &Package) -> String {
         pkg.formats.join(", ")
     );
     if pkg.formats.iter().any(|f| f == "au") {
-        s.push_str(&format!(", Audio Unit codes aufx/{}/{}", pkg.au_subtype, pkg.au_manufacturer));
+        s.push_str(&format!(", Audio Unit codes {}/{}/{}", au_type(m), pkg.au_subtype, pkg.au_manufacturer));
     }
     s
 }
@@ -929,7 +964,7 @@ fn assemble_component(dist: &Path, file: &str, m: &Manifest, pkg: &Package, lib:
     align_linkedit(&macos.join(file))?;
     let description = m.description.lines().next().unwrap_or("").trim().to_string();
     let plist = format!(
-        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\">\n<dict>\n\t<key>CFBundleDevelopmentRegion</key>\n\t<string>English</string>\n\t<key>CFBundleExecutable</key>\n\t<string>{file}</string>\n\t<key>CFBundleIdentifier</key>\n\t<string>{id}.au</string>\n\t<key>CFBundleInfoDictionaryVersion</key>\n\t<string>6.0</string>\n\t<key>CFBundleName</key>\n\t<string>{file}</string>\n\t<key>CFBundlePackageType</key>\n\t<string>BNDL</string>\n\t<key>CFBundleSignature</key>\n\t<string>????</string>\n\t<key>CFBundleShortVersionString</key>\n\t<string>{version}</string>\n\t<key>CFBundleVersion</key>\n\t<string>{version}</string>\n\t<key>AudioComponents</key>\n\t<array>\n\t\t<dict>\n\t\t\t<key>name</key>\n\t\t\t<string>{vendor}: {title}</string>\n\t\t\t<key>description</key>\n\t\t\t<string>{description}</string>\n\t\t\t<key>manufacturer</key>\n\t\t\t<string>{manufacturer}</string>\n\t\t\t<key>subtype</key>\n\t\t\t<string>{subtype}</string>\n\t\t\t<key>type</key>\n\t\t\t<string>aufx</string>\n\t\t\t<key>version</key>\n\t\t\t<integer>{number}</integer>\n\t\t\t<key>factoryFunction</key>\n\t\t\t<string>{factory}</string>\n\t\t\t<key>sandboxSafe</key>\n\t\t\t<true/>\n\t\t\t<key>tags</key>\n\t\t\t<array>\n\t\t\t\t<string>Effects</string>\n\t\t\t</array>\n\t\t</dict>\n\t</array>\n</dict>\n</plist>\n",
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\">\n<dict>\n\t<key>CFBundleDevelopmentRegion</key>\n\t<string>English</string>\n\t<key>CFBundleExecutable</key>\n\t<string>{file}</string>\n\t<key>CFBundleIdentifier</key>\n\t<string>{id}.au</string>\n\t<key>CFBundleInfoDictionaryVersion</key>\n\t<string>6.0</string>\n\t<key>CFBundleName</key>\n\t<string>{file}</string>\n\t<key>CFBundlePackageType</key>\n\t<string>BNDL</string>\n\t<key>CFBundleSignature</key>\n\t<string>????</string>\n\t<key>CFBundleShortVersionString</key>\n\t<string>{version}</string>\n\t<key>CFBundleVersion</key>\n\t<string>{version}</string>\n\t<key>AudioComponents</key>\n\t<array>\n\t\t<dict>\n\t\t\t<key>name</key>\n\t\t\t<string>{vendor}: {title}</string>\n\t\t\t<key>description</key>\n\t\t\t<string>{description}</string>\n\t\t\t<key>manufacturer</key>\n\t\t\t<string>{manufacturer}</string>\n\t\t\t<key>subtype</key>\n\t\t\t<string>{subtype}</string>\n\t\t\t<key>type</key>\n\t\t\t<string>{kind}</string>\n\t\t\t<key>version</key>\n\t\t\t<integer>{number}</integer>\n\t\t\t<key>factoryFunction</key>\n\t\t\t<string>{factory}</string>\n\t\t\t<key>sandboxSafe</key>\n\t\t\t<true/>\n\t\t\t<key>tags</key>\n\t\t\t<array>\n{tags}\t\t\t</array>\n\t\t</dict>\n\t</array>\n</dict>\n</plist>\n",
         file = xml_escape(file),
         id = xml_escape(&pkg.id),
         version = xml_escape(&pkg.version),
@@ -938,6 +973,8 @@ fn assemble_component(dist: &Path, file: &str, m: &Manifest, pkg: &Package, lib:
         description = xml_escape(&description),
         manufacturer = xml_escape(&pkg.au_manufacturer),
         subtype = xml_escape(&pkg.au_subtype),
+        kind = au_type(m),
+        tags = au_tags(m, pkg).iter().map(|t| format!("\t\t\t\t<string>{}</string>\n", t)).collect::<String>(),
         number = au_version_number(&pkg.version),
         factory = xml_escape(&gen::au_factory_name(&m.name)),
     );
@@ -955,14 +992,14 @@ fn assemble_component(dist: &Path, file: &str, m: &Manifest, pkg: &Package, lib:
 }
 
 /// Runs Apple's validator on an installed component and returns whether it passed and the lines worth reading.
-fn run_auval(subtype: &str, manufacturer: &str) -> (bool, String) {
+fn run_auval(kind: &str, subtype: &str, manufacturer: &str) -> (bool, String) {
     let mut last = String::new();
     // A component only becomes visible to auval once the system has registered it, which can take a moment.
     for attempt in 0..3 {
         if attempt > 0 {
             std::thread::sleep(std::time::Duration::from_secs(3));
         }
-        let out = match Command::new("/usr/bin/auval").args(["-v", "aufx", subtype, manufacturer]).output() {
+        let out = match Command::new("/usr/bin/auval").args(["-v", kind, subtype, manufacturer]).output() {
             Ok(o) => o,
             Err(e) => return (false, format!("could not run auval: {}", e)),
         };
@@ -1012,6 +1049,7 @@ fn package_au(ctx: &Ctx, name: &str, m: &Manifest, pkg: &Package, install: bool)
         .arg(gen::au_factory_name(name))
         .arg(&pkg.au_subtype)
         .arg(&pkg.au_manufacturer)
+        .arg(au_type(m))
         .output()
         .map_err(|e| format!("could not run {}: {}", verifier.display(), e))?;
     let stdout = String::from_utf8_lossy(&out.stdout).to_string();
@@ -1048,9 +1086,10 @@ fn package_au(ctx: &Ctx, name: &str, m: &Manifest, pkg: &Package, install: bool)
             return Err(text);
         }
     }
-    let (passed, report) = run_auval(&pkg.au_subtype, &pkg.au_manufacturer);
+    let (passed, report) = run_auval(au_type(m), &pkg.au_subtype, &pkg.au_manufacturer);
     text.push_str(&format!(
-        "\nApple's auval, auval -v aufx {} {}: {}\n{}",
+        "\nApple's auval, auval -v {} {} {}: {}\n{}",
+        au_type(m),
         pkg.au_subtype,
         pkg.au_manufacturer,
         if passed { "PASSED" } else { "FAILED" },

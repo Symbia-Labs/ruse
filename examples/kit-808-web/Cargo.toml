@@ -1,0 +1,13 @@
+[package]
+name = "plugin-kit-808-web"
+version = "0.0.1"
+edition = "2021"
+license = "MIT"
+
+[lib]
+name = "kit_808_web"
+crate-type = ["cdylib"]
+
+[dependencies]
+ruse-web = { workspace = true }
+plugin-kit-808 = { path = "../kit-808" }

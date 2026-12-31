@@ -63,7 +63,7 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
 
-      # Every example has a gates test, so this also runs the seven gates on each one.
+      # Every example has a gates test, so this also runs the gates on each one.
       - name: Test
         run: cargo test --locked --workspace
 
@@ -74,17 +74,14 @@ jobs:
         run: cargo build --locked -p ruse-mcp
 
       # package_plugin builds each bundle, loads it the way a host does and runs the checks
-      # (25 for an Audio Unit, 17 for CLAP), then installs it and runs auval on the Audio Unit.
+      # (25 for an Audio Unit, 17 for a CLAP effect and 19 for a CLAP instrument), then installs it and runs auval on the Audio Unit.
       - name: Package and install the examples
         run: |
-          for p in warm-saturator bus-compressor harmonic-eq multiband-compressor ducker ring-mod clean-clipper maximizer de-esser; do
+          for p in warm-saturator bus-compressor harmonic-eq multiband-compressor ducker ring-mod clean-clipper maximizer de-esser kit-808; do
             echo "::group::$p"
             target/debug/ruse-mcp call package_plugin "{\"name\":\"$p\",\"install\":true}"
             echo "::endgroup::"
           done
-
-      - name: Build and install RUSE 808
-        run: zsh examples/kit-808-au/bundle.sh
 
       - name: Build and install Plugin Host
         run: zsh examples/plugin-host-au/bundle.sh
@@ -99,12 +96,34 @@ jobs:
             echo "::endgroup::"
           done
 
+  # The web wrapper: RUSE 808 as a WebAssembly module, playing the same notes as a native render.
+  web:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install the pinned Rust
+        run: rustup toolchain install && rustup target add wasm32-unknown-unknown
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Build the module
+        run: cargo build --locked --profile web --target wasm32-unknown-unknown -p plugin-kit-808-web
+
+      - name: Compare it with the native render
+        run: |
+          cargo run --locked -p plugin-kit-808 --bin render-kit-808 -- --rate 44100 --seconds 3 --no-tail --out "$RUNNER_TEMP/808.wav" \
+            --notes 36:0:0.1:127,42:0.25:0.1:90,46:0.5:0.1:100,38:0.5:0.1:110,42:0.75:0.1:80,49:1:0.1:120
+          node crates/web/tests/module.mjs target/wasm32-unknown-unknown/web/kit_808_web.wasm "$RUNNER_TEMP/808.wav" \
+            36:0:127,42:0.25:90,46:0.5:100,38:0.5:110,42:0.75:80,49:1:120
+
   # The one check a branch rule asks for, under the same name in every repo. It always
   # reports, so a change that skips the jobs above can still merge.
   passed:
     name: CI passed
     if: always()
-    needs: [quick-start, macos]
+    needs: [quick-start, macos, web]
     runs-on: ubuntu-slim
     timeout-minutes: 5
     steps:

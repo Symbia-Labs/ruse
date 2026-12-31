@@ -1,0 +1,9 @@
+[package]
+name = "ruse-web"
+version = "0.3.0"
+edition = "2021"
+license = "MIT"
+description = "Runs a RUSE plugin as a WebAssembly module, for a browser or any other WebAssembly host."
+
+[dependencies]
+ruse-core = { path = "../core" }

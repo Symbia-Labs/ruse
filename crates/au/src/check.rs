@@ -54,6 +54,7 @@ type Listener = unsafe extern "C" fn(*mut c_void, AudioComponentInstance, u32, u
 type AddListener = unsafe extern "C" fn(*mut c_void, u32, Listener, *mut c_void) -> OSStatus;
 type RemoveListener = unsafe extern "C" fn(*mut c_void, u32, Listener) -> OSStatus;
 type AddNotify = unsafe extern "C" fn(*mut c_void, AURenderCallback, *mut c_void) -> OSStatus;
+type MidiEvent = unsafe extern "C" fn(*mut c_void, u32, u32, u32, u32) -> OSStatus;
 type Render = unsafe extern "C" fn(*mut c_void, *mut u32, *const AudioTimeStamp, u32, u32, *mut AudioBufferList) -> OSStatus;
 
 /// One open Audio Unit and the functions its interface hands out.
@@ -73,6 +74,8 @@ struct Unit {
     add_notify: AddNotify,
     remove_notify: AddNotify,
     render: Render,
+    /// Set for an instrument, which takes notes and has no input.
+    midi: Option<MidiEvent>,
 }
 
 static HANDLE: u8 = 0;
@@ -111,6 +114,7 @@ impl Unit {
             add_notify: typed!(SELECT_ADD_RENDER_NOTIFY, AddNotify),
             remove_notify: typed!(SELECT_REMOVE_RENDER_NOTIFY, AddNotify),
             render: typed!(SELECT_RENDER, Render),
+            midi: if desc.component_type == TYPE_MUSIC_DEVICE { Some(typed!(SELECT_MIDI_EVENT, MidiEvent)) } else { None },
         };
         let status = ((*iface).open)(iface as *mut c_void, handle());
         if status != NO_ERR {
@@ -192,12 +196,42 @@ impl Unit {
         self.set(PROP_STREAM_FORMAT, scope, 0, &AudioStreamBasicDescription::float_planar(rate, channels))
     }
 
-    /// The same format on the input and the output, which is what an effect needs before it initializes.
+    /// The same format on the input and the output, which is what an effect needs before it initializes. An
+    /// instrument has only the output.
     unsafe fn set_both(&self, channels: u32, rate: f64) -> OSStatus {
+        if self.midi.is_some() {
+            return self.set_format(SCOPE_OUTPUT, channels, rate);
+        }
         match self.set_format(SCOPE_INPUT, channels, rate) {
             NO_ERR => self.set_format(SCOPE_OUTPUT, channels, rate),
             e => e,
         }
+    }
+
+    /// What the unit makes sound from: a source for an effect's input, or a note on every key for an instrument.
+    unsafe fn feed(&self, source: &mut Source) -> OSStatus {
+        if self.midi.is_some() {
+            return self.every_key(100, 0);
+        }
+        self.set_source(source)
+    }
+
+    unsafe fn unfeed(&self) {
+        if self.midi.is_none() {
+            self.clear_source();
+        }
+    }
+
+    /// Plays every key at once, `offset` frames into the next block.
+    unsafe fn every_key(&self, velocity: u32, offset: u32) -> OSStatus {
+        let Some(midi) = self.midi else { return ERR_INVALID_PROPERTY };
+        for key in 0..128 {
+            let status = midi(self.this(), 0x90, key, velocity, offset);
+            if status != NO_ERR {
+                return status;
+            }
+        }
+        NO_ERR
     }
 
     unsafe fn set_source(&self, source: &mut Source) -> OSStatus {
@@ -372,7 +406,7 @@ unsafe fn render_blocks(
     own_buffers: bool,
 ) -> Result<Vec<Vec<f32>>, OSStatus> {
     let mut source = Source { pulls: 0, swap_in: None };
-    let status = unit.set_source(&mut source);
+    let status = unit.feed(&mut source);
     if status != NO_ERR {
         return Err(status);
     }
@@ -389,14 +423,14 @@ unsafe fn render_blocks(
         let mut flags = 0u32;
         let status = (unit.render)(unit.this(), &mut flags, &ts, 0, frames as u32, list.ptr());
         if status != NO_ERR {
-            unit.clear_source();
+            unit.unfeed();
             return Err(status);
         }
         for (c, a) in all.iter_mut().enumerate() {
             a.extend_from_slice(&list.read(c, frames));
         }
     }
-    unit.clear_source();
+    unit.unfeed();
     Ok(all)
 }
 
@@ -466,7 +500,8 @@ pub unsafe fn run(factory: FactoryFunction, desc: AudioComponentDescription, r: 
     };
     r.check("open", true, format!("factory and open for {}/{}/{}", fourcc_string(desc.component_type), fourcc_string(desc.component_sub_type), fourcc_string(desc.component_manufacturer)));
 
-    let selectors = [
+    let instrument = unit.midi.is_some();
+    let mut selectors = vec![
         SELECT_INITIALIZE,
         SELECT_UNINITIALIZE,
         SELECT_GET_PROPERTY_INFO,
@@ -483,6 +518,9 @@ pub unsafe fn run(factory: FactoryFunction, desc: AudioComponentDescription, r: 
         SELECT_SCHEDULE_PARAMETERS,
         SELECT_REMOVE_PROPERTY_LISTENER_WITH_USER_DATA,
     ];
+    if instrument {
+        selectors.extend([SELECT_MIDI_EVENT, SELECT_SYSEX]);
+    }
     let all_found = selectors.iter().all(|s| ((*unit.iface).lookup)(*s).is_some());
     let unknown_refused = ((*unit.iface).lookup)(0x7777).is_none();
     r.check("selectors", all_found && unknown_refused, format!("{} selectors found, an unknown one is refused", selectors.len()));
@@ -495,18 +533,27 @@ pub unsafe fn run(factory: FactoryFunction, desc: AudioComponentDescription, r: 
         Err(e) => p.push(format!("{} failed with {}", what, status_name(e))),
     };
     expect(&mut problems, "class info", unit.info(PROP_CLASS_INFO, SCOPE_GLOBAL, 0), 8, true);
-    expect(&mut problems, "sample rate in", unit.info(PROP_SAMPLE_RATE, SCOPE_INPUT, 0), 8, true);
     expect(&mut problems, "sample rate out", unit.info(PROP_SAMPLE_RATE, SCOPE_OUTPUT, 0), 8, true);
-    expect(&mut problems, "stream format in", unit.info(PROP_STREAM_FORMAT, SCOPE_INPUT, 0), 40, true);
     expect(&mut problems, "stream format out", unit.info(PROP_STREAM_FORMAT, SCOPE_OUTPUT, 0), 40, true);
     expect(&mut problems, "element count", unit.info(PROP_ELEMENT_COUNT, SCOPE_GLOBAL, 0), 4, false);
     expect(&mut problems, "latency", unit.info(PROP_LATENCY, SCOPE_GLOBAL, 0), 8, false);
     expect(&mut problems, "tail time", unit.info(PROP_TAIL_TIME, SCOPE_GLOBAL, 0), 8, false);
     expect(&mut problems, "maximum frames", unit.info(PROP_MAXIMUM_FRAMES_PER_SLICE, SCOPE_GLOBAL, 0), 4, true);
     expect(&mut problems, "bypass", unit.info(PROP_BYPASS_EFFECT, SCOPE_GLOBAL, 0), 4, true);
-    expect(&mut problems, "render callback", unit.info(PROP_SET_RENDER_CALLBACK, SCOPE_INPUT, 0), 16, true);
-    expect(&mut problems, "connection", unit.info(PROP_MAKE_CONNECTION, SCOPE_INPUT, 0), 16, true);
     expect(&mut problems, "host callbacks", unit.info(PROP_HOST_CALLBACKS, SCOPE_GLOBAL, 0), 40, true);
+    for (what, id, size) in [
+        ("sample rate in", PROP_SAMPLE_RATE, 8),
+        ("stream format in", PROP_STREAM_FORMAT, 40),
+        ("render callback", PROP_SET_RENDER_CALLBACK, 16),
+        ("connection", PROP_MAKE_CONNECTION, 16),
+    ] {
+        let got = unit.info(id, SCOPE_INPUT, 0);
+        if !instrument {
+            expect(&mut problems, what, got, size, true);
+        } else if got != Err(ERR_INVALID_ELEMENT) {
+            problems.push(format!("{} should give {}, because an instrument has no input", what, status_name(ERR_INVALID_ELEMENT)));
+        }
+    }
     let errors = [
         ("a stream format in the global scope", unit.info(PROP_STREAM_FORMAT, SCOPE_GLOBAL, 0), ERR_INVALID_SCOPE),
         // Input element 1 is a sidechain on a unit that has one, so the output's element 1 and input element 2.
@@ -524,9 +571,9 @@ pub unsafe fn run(factory: FactoryFunction, desc: AudioComponentDescription, r: 
         problems.push(format!("writing latency gave {}", status_name(read_only)));
     }
     let counts = [SCOPE_GLOBAL, SCOPE_INPUT, SCOPE_OUTPUT].map(|s| unit.get::<u32>(PROP_ELEMENT_COUNT, s, 0).unwrap_or(99));
-    // A second input element is a sidechain.
-    let keyed = counts == [1, 2, 1];
-    if counts != [1, 1, 1] && !keyed {
+    // A second input element is a sidechain. An instrument has no input at all.
+    let keyed = !instrument && counts == [1, 2, 1];
+    if counts != [1, !instrument as u32, 1] && !keyed {
         problems.push(format!("element counts are {:?}", counts));
     }
     r.check(
@@ -544,8 +591,11 @@ pub unsafe fn run(factory: FactoryFunction, desc: AudioComponentDescription, r: 
         .map(|c| (i16::from_ne_bytes([c[0], c[1]]), i16::from_ne_bytes([c[2], c[3]])))
         .collect();
     let any = supported == [(-1, -1)];
-    let min = if any { 1 } else { supported.iter().map(|s| s.0).min().unwrap_or(1) as u32 };
-    let max = if any { 64 } else { supported.iter().map(|s| s.0).max().unwrap_or(1) as u32 };
+    if instrument && supported.iter().any(|s| s.0 != 0) {
+        r.check("channel_configurations", false, "an instrument lists a configuration with input channels");
+    }
+    let min = if any { 1 } else { supported.iter().map(|s| s.1).min().unwrap_or(1) as u32 };
+    let max = if any { 64 } else { supported.iter().map(|s| s.1).max().unwrap_or(1) as u32 };
     let default_format: Result<AudioStreamBasicDescription, _> = unit.get(PROP_STREAM_FORMAT, SCOPE_OUTPUT, 0);
     let mut format_problems: Vec<String> = Vec::new();
     match default_format {
@@ -563,19 +613,21 @@ pub unsafe fn run(factory: FactoryFunction, desc: AudioComponentDescription, r: 
         Err(e) => format_problems.push(format!("reading the format failed: {}", status_name(e))),
     }
     let channels_now = default_format.map(|f| f.channels_per_frame).unwrap_or(2);
+    // The side the host sets a format on: an instrument has only an output.
+    let side = if instrument { SCOPE_OUTPUT } else { SCOPE_INPUT };
     let interleaved = AudioStreamBasicDescription {
         format_flags: FORMAT_FLAGS_NATIVE_FLOAT_PACKED,
         bytes_per_frame: 4 * channels_now,
         bytes_per_packet: 4 * channels_now,
         ..AudioStreamBasicDescription::float_planar(44100.0, channels_now)
     };
-    if unit.set(PROP_STREAM_FORMAT, SCOPE_INPUT, 0, &interleaved) != ERR_FORMAT_NOT_SUPPORTED {
+    if unit.set(PROP_STREAM_FORMAT, side, 0, &interleaved) != ERR_FORMAT_NOT_SUPPORTED {
         format_problems.push("an interleaved format was not refused".to_string());
     }
-    if unit.set_format(SCOPE_INPUT, 0, 44100.0) != ERR_FORMAT_NOT_SUPPORTED {
+    if unit.set_format(side, 0, 44100.0) != ERR_FORMAT_NOT_SUPPORTED {
         format_problems.push("zero channels was not refused".to_string());
     }
-    if max < 64 && unit.set_format(SCOPE_INPUT, max + 1, 44100.0) != ERR_FORMAT_NOT_SUPPORTED {
+    if max < 64 && unit.set_format(side, max + 1, 44100.0) != ERR_FORMAT_NOT_SUPPORTED {
         format_problems.push("more channels than the plugin takes was not refused".to_string());
     }
     if unit.set_both(min, 96000.0) != NO_ERR {
@@ -588,7 +640,7 @@ pub unsafe fn run(factory: FactoryFunction, desc: AudioComponentDescription, r: 
         }
     }
     // An effect that is given a different number of channels in and out must not initialize.
-    if max > min {
+    if !instrument && max > min {
         unit.set_format(SCOPE_INPUT, min, 44100.0);
         unit.set_format(SCOPE_OUTPUT, min + 1, 44100.0);
         let status = (unit.initialize)(unit.this());
@@ -604,7 +656,8 @@ pub unsafe fn run(factory: FactoryFunction, desc: AudioComponentDescription, r: 
         "stream_format",
         format_problems.is_empty() && !supported.is_empty(),
         if format_problems.is_empty() {
-            format!("{} channel configuration(s) supported, from {} to {} channels; bad formats refused, and a different count in and out does not initialize", supported.len(), min, max)
+            let mismatch = if instrument { "" } else { ", and a different count in and out does not initialize" };
+            format!("{} channel configuration(s) supported, from {} to {} channels; bad formats refused{}", supported.len(), min, max, mismatch)
         } else {
             format_problems.join("; ")
         },
@@ -756,7 +809,7 @@ pub unsafe fn run(factory: FactoryFunction, desc: AudioComponentDescription, r: 
     // Initialization.
     let init = (unit.initialize)(unit.this());
     let again = (unit.initialize)(unit.this());
-    let format_locked = unit.set_format(SCOPE_INPUT, base, 48000.0);
+    let format_locked = unit.set_format(side, base, 48000.0);
     let frames_locked = unit.set(PROP_MAXIMUM_FRAMES_PER_SLICE, SCOPE_GLOBAL, 0, &512u32);
     let rate_locked = unit.set(PROP_SAMPLE_RATE, SCOPE_OUTPUT, 0, &44100.0f64);
     r.check(
@@ -783,10 +836,50 @@ pub unsafe fn run(factory: FactoryFunction, desc: AudioComponentDescription, r: 
             let finite = a.iter().chain(b.iter()).all(|c| c.iter().all(|v| v.is_finite()));
             let input_level = 20.0 * rms(&(0..frames).map(|i| sample(0, i, 0)).collect::<Vec<_>>()).log10();
             let output_level = 20.0 * rms(&a[0][..frames]).max(1e-12).log10();
-            r.check("render", finite, format!("8 blocks of {} frames on {} channels, channel 1 reads {:+.1} dB against {:+.1} dB in", frames, channels, output_level, input_level));
+            let against = if instrument { "with every key played".to_string() } else { format!("against {:+.1} dB in", input_level) };
+            r.check("render", finite, format!("8 blocks of {} frames on {} channels, channel 1 reads {:+.1} dB {}", frames, channels, output_level, against));
         }
         (Err(e), _) | (_, Err(e)) => {
             r.check("render", false, format!("render failed: {}", status_name(*e)));
+        }
+    }
+
+    // An instrument is silent until a note, starts it on the frame the host asked for, and then sounds.
+    if instrument {
+        const OFFSET: usize = 100;
+        match Unit::open(factory, &desc) {
+            Ok(u) => {
+                u.set_both(base, 48000.0);
+                let ready = (u.initialize)(u.this()) == NO_ERR;
+                let mut list = List::new(channels);
+                let mut block = |n: usize| -> Option<Vec<Vec<f32>>> {
+                    list.attach(None, frames);
+                    let mut flags = 0u32;
+                    let status = (u.render)(u.this(), &mut flags, &timestamp((n * frames) as f64), 0, frames as u32, list.ptr());
+                    (status == NO_ERR).then(|| (0..channels).map(|c| list.read(c, frames)).collect())
+                };
+                let peak = |b: &[Vec<f32>], from: usize, to: usize| b.iter().flat_map(|c| &c[from..to]).fold(0f32, |m, v| m.max(v.abs()));
+                let before = (0..4).map(|n| block(n).map_or(f32::NAN, |b| peak(&b, 0, frames))).fold(0f32, |m, v| if v.is_nan() { v } else { m.max(v) });
+                let sent = u.every_key(100, OFFSET as u32);
+                let mut early = f32::NAN;
+                let mut loudest = 0f32;
+                for n in 0..2 * 48000 / frames {
+                    let Some(b) = block(4 + n) else { break };
+                    if n == 0 {
+                        early = peak(&b, 0, OFFSET);
+                    }
+                    loudest = loudest.max(peak(&b, if n == 0 { OFFSET } else { 0 }, frames));
+                }
+                r.check(
+                    "notes",
+                    ready && sent == NO_ERR && before < 1e-6 && early < 1e-6 && loudest > 1e-3,
+                    format!("peak {} before any note, {} in the {} frames before the notes' offset, {} within 2 s after it", before, early, OFFSET, loudest),
+                );
+                u.close();
+            }
+            Err(e) => {
+                r.check("notes", false, e);
+            }
         }
     }
 
@@ -848,7 +941,7 @@ pub unsafe fn run(factory: FactoryFunction, desc: AudioComponentDescription, r: 
     }
 
     // A source that brings its own buffers is processed in place.
-    {
+    if !instrument {
         let mut swap = Source {
             pulls: 0,
             swap_in: Some((0..channels).map(|_| vec![0.0f32; frames]).collect()),
@@ -867,7 +960,7 @@ pub unsafe fn run(factory: FactoryFunction, desc: AudioComponentDescription, r: 
     // Errors the render call has to give.
     {
         let mut source = Source { pulls: 0, swap_in: None };
-        unit.set_source(&mut source);
+        unit.feed(&mut source);
         let mut list = List::new(channels);
         let mut host: Vec<Vec<f32>> = (0..channels).map(|_| vec![0.0f32; 8192]).collect();
         list.attach(Some(&mut host), 4096);
@@ -879,12 +972,14 @@ pub unsafe fn run(factory: FactoryFunction, desc: AudioComponentDescription, r: 
         let mut wrong = List::new(channels + 1);
         wrong.attach(None, 64);
         let wrong_count = (unit.render)(unit.this(), &mut flags, &ts, 0, 64, wrong.ptr());
-        unit.clear_source();
+        unit.unfeed();
+        // An instrument needs no source.
+        let no_source_wanted = if instrument { NO_ERR } else { ERR_NO_CONNECTION };
         let no_source = (unit.render)(unit.this(), &mut flags, &ts, 0, 64, list.ptr());
         let last: Result<i32, _> = unit.get(PROP_LAST_RENDER_ERROR, SCOPE_GLOBAL, 0);
         r.check(
             "render_errors",
-            bus == ERR_INVALID_ELEMENT && too_many == ERR_TOO_MANY_FRAMES && wrong_count == ERR_FORMAT_NOT_SUPPORTED && no_source == ERR_NO_CONNECTION && last.is_ok(),
+            bus == ERR_INVALID_ELEMENT && too_many == ERR_TOO_MANY_FRAMES && wrong_count == ERR_FORMAT_NOT_SUPPORTED && no_source == no_source_wanted && last.is_ok(),
             format!("bus 1 gives {}, {} frames gives {}, the wrong buffer count gives {}, no source gives {}", status_name(bus), max_frames + 1, status_name(too_many), status_name(wrong_count), status_name(no_source)),
         );
     }
@@ -904,15 +999,17 @@ pub unsafe fn run(factory: FactoryFunction, desc: AudioComponentDescription, r: 
         );
     }
 
-    // Bypass hands the input through untouched.
+    // Bypass hands the input through untouched. An instrument has none, so it is silent.
     {
         unit.set(PROP_BYPASS_EFFECT, SCOPE_GLOBAL, 0, &1u32);
         let out = render_blocks(&unit, channels, frames, 1, true);
         unit.set(PROP_BYPASS_EFFECT, SCOPE_GLOBAL, 0, &0u32);
         match out {
             Ok(o) => {
-                let same = (0..frames).all(|i| (o[0][i] - sample(0, i, 0)).abs() < 1e-7);
-                r.check("bypass", same, if same { "bypass passes the input through exactly" } else { "bypass changed the audio" });
+                let want = |i: usize| if instrument { 0.0 } else { sample(0, i, 0) };
+                let same = (0..frames).all(|i| (o[0][i] - want(i)).abs() < 1e-7);
+                let good = if instrument { "a bypassed instrument is silent" } else { "bypass passes the input through exactly" };
+                r.check("bypass", same, if same { good } else { "bypass changed the audio" });
             }
             Err(e) => {
                 r.check("bypass", false, format!("render failed: {}", status_name(e)));
@@ -1076,14 +1173,24 @@ pub unsafe fn run(factory: FactoryFunction, desc: AudioComponentDescription, r: 
     r.check("close", closed == NO_ERR, "uninitialize and close completed");
 }
 
-/// The factory-name argument for a built component is passed as text. Used by the verifier binary.
+/// The description of an effect from its codes as text.
 pub fn description(subtype: &str, manufacturer: &str) -> Option<AudioComponentDescription> {
+    description_of("aufx", subtype, manufacturer)
+}
+
+/// The description of an effect (`aufx`) or an instrument (`aumu`) from its codes as text. The verifier binary takes
+/// them as arguments.
+pub fn description_of(component_type: &str, subtype: &str, manufacturer: &str) -> Option<AudioComponentDescription> {
     let code = |s: &str| -> Option<u32> {
         let b = s.as_bytes();
         (b.len() == 4 && b.iter().all(|c| c.is_ascii_graphic())).then(|| fourcc(&[b[0], b[1], b[2], b[3]]))
     };
     Some(AudioComponentDescription {
-        component_type: TYPE_EFFECT,
+        component_type: match component_type {
+            "aufx" => TYPE_EFFECT,
+            "aumu" => TYPE_MUSIC_DEVICE,
+            _ => return None,
+        },
         component_sub_type: code(subtype)?,
         component_manufacturer: code(manufacturer)?,
         component_flags: 0,

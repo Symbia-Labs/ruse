@@ -256,4 +256,10 @@ Ask your agent:
 
 An 808-style drum machine: kick, snare, clap, rim, hats, toms, ride, crash and cowbell, synthesized from oscillators, noise and filters and played from MIDI on the General MIDI drum notes. A closed hat chokes a ringing open hat. Its parameters include Level, Tune, Kick decay and Snappy.
 
-It is written by hand in `src/`, and runs as an Audio Unit instrument. `package_plugin` packages effects only, so `examples/kit-808-au/bundle.sh` builds and installs it. A graph has an oscillator block but no MIDI input or voices yet, so an instrument cannot be built from a graph.
+It is an instrument written in `dsp.rs`, with its drum voices in `src/dsp/voice.rs`, because a graph has no MIDI input or voices. `package_plugin` builds it for both formats, and `examples/kit-808-web` runs it in a browser.
+
+Ask your agent:
+
+- Render a bar of kick, snare and hats, and make the kick longer.
+- Give the snare its own Tune knob.
+- Write a new instrument, such as a bell with a decay knob, and package it.

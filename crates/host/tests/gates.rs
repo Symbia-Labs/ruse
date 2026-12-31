@@ -182,3 +182,180 @@ fn a_refused_declaration_is_reported_not_propagated() {
     assert_eq!(g[0].name, "construct");
     assert!(!g[0].passed);
 }
+
+// Instruments.
+
+#[derive(Clone, Copy, PartialEq)]
+enum SynthFault {
+    None,
+    /// Never makes a sound.
+    Mute,
+    /// Sounds with no key down.
+    Drones,
+    /// Starts each note at the top of the block it arrives in.
+    IgnoresOffsets,
+    /// Rings on after every key is released.
+    Stuck,
+    /// Allocates for each note.
+    Allocates,
+    /// The voices add up with no limit on their level.
+    TooLoud,
+    /// Declares an audio input.
+    HasInput,
+}
+
+const SYNTH_LAYOUT: Layout = Layout {
+    inputs: &[],
+    outputs: &[BusInfo {
+        name: "Main",
+        channels: Channels::Range { min: 1, max: 2 },
+    }],
+};
+
+/// One sine for each key, with a short ramp up and down.
+struct Synth {
+    params: ParamSet,
+    fault: SynthFault,
+    rate: f32,
+    pending: Vec<(u32, u8, u8)>,
+    down: [bool; 128],
+    level: [f32; 128],
+    phase: [f32; 128],
+}
+
+impl Synth {
+    fn new(fault: SynthFault) -> Self {
+        Synth {
+            params: ParamSet::new(&[ParamInfo {
+                description: "Output level.",
+                ..ParamInfo::knob("level", "Level", "dB", -24.0, 0.0, -12.0)
+            }]),
+            fault,
+            rate: 48000.0,
+            pending: Vec::with_capacity(512),
+            down: [false; 128],
+            level: [0.0; 128],
+            phase: [0.0; 128],
+        }
+    }
+}
+
+impl Plugin for Synth {
+    fn layout(&self) -> Layout {
+        if self.fault == SynthFault::HasInput {
+            LAYOUT
+        } else {
+            SYNTH_LAYOUT
+        }
+    }
+
+    fn params(&self) -> &ParamSet {
+        &self.params
+    }
+
+    fn prepare(&mut self, setup: &Setup) {
+        self.rate = setup.sample_rate;
+    }
+
+    fn is_instrument(&self) -> bool {
+        true
+    }
+
+    fn midi(&mut self, status: u8, data1: u8, data2: u8, offset: u32) {
+        if self.fault == SynthFault::Allocates {
+            std::hint::black_box(vec![data1; 8]);
+        }
+        let on = match status & 0xF0 {
+            0x90 => data2 > 0,
+            0x80 => false,
+            _ => return,
+        };
+        if on || self.fault != SynthFault::Stuck {
+            let at = if self.fault == SynthFault::IgnoresOffsets { 0 } else { offset };
+            self.pending.push((at, data1, on as u8));
+        }
+    }
+
+    fn process(&mut self, channels: &mut [&mut [f32]], _ctx: &ProcessContext) {
+        let mut gain = 10f32.powf(self.params.at(0).get() / 20.0) * 0.1;
+        if self.fault == SynthFault::TooLoud {
+            gain *= 30.0;
+        }
+        let step = 1.0 / (0.005 * self.rate);
+        for i in 0..channels[0].len() {
+            for &(_, key, on) in self.pending.iter().filter(|p| p.0 as usize == i) {
+                self.down[key as usize] = on == 1;
+            }
+            let mut sum = 0.0;
+            for key in 0..128 {
+                let target = if self.down[key] { 1.0 } else { 0.0 };
+                self.level[key] += (target - self.level[key]).clamp(-step, step);
+                if self.level[key] > 0.0 {
+                    let hz = 440.0 * 2f32.powf((key as f32 - 69.0) / 12.0);
+                    self.phase[key] = (self.phase[key] + hz / self.rate).fract();
+                    sum += (self.phase[key] * std::f32::consts::TAU).sin() * self.level[key];
+                }
+            }
+            if self.fault == SynthFault::Drones {
+                sum += 0.5;
+            }
+            if self.fault == SynthFault::Mute {
+                sum = 0.0;
+            }
+            for ch in channels.iter_mut() {
+                ch[i] = sum * gain;
+            }
+        }
+        self.pending.clear();
+    }
+}
+
+fn synth_gates(fault: SynthFault) -> Vec<Gate> {
+    let g = gates::run_all(move || Synth::new(fault));
+    println!("{}", gates::report(&g));
+    g
+}
+
+/// The faulty synth fails `gate` and says `why`.
+fn synth_fails(fault: SynthFault, gate: &str, why: &str) {
+    let g = synth_gates(fault);
+    assert!(!verdict(&g, gate), "{} passed", gate);
+    let detail = &g.iter().find(|g| g.name == gate).unwrap().detail;
+    assert!(detail.contains(why), "{}", detail);
+}
+
+#[test]
+fn a_clean_instrument_passes_every_gate_and_the_one_for_notes() {
+    let g = synth_gates(SynthFault::None);
+    assert!(gates::all_passed(&g));
+    assert_eq!(g.len(), 8);
+    assert!(verdict(&g, "plays_notes"));
+}
+
+#[test]
+fn an_instrument_that_does_not_play_as_asked_fails_plays_notes() {
+    synth_fails(SynthFault::Mute, "plays_notes", "makes a sound");
+    synth_fails(SynthFault::Drones, "plays_notes", "before any note");
+    synth_fails(SynthFault::IgnoresOffsets, "plays_notes", "before its offset");
+    synth_fails(SynthFault::Stuck, "plays_notes", "still sounds");
+}
+
+#[test]
+fn an_instrument_that_ignores_offsets_depends_on_the_block_size() {
+    assert!(!verdict(&synth_gates(SynthFault::IgnoresOffsets), "block_size_independent"));
+}
+
+#[test]
+fn an_allocation_for_a_note_fails_no_alloc() {
+    synth_fails(SynthFault::Allocates, "no_alloc", "allocated");
+}
+
+#[test]
+fn voices_that_add_up_too_loud_fail_finite_at_extremes() {
+    synth_fails(SynthFault::TooLoud, "finite_at_extremes", "above +12 dBFS");
+}
+
+#[test]
+fn an_instrument_with_an_audio_input_fails_layout() {
+    synth_fails(SynthFault::HasInput, "layout", "output buses only");
+}

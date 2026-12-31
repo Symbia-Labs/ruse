@@ -238,17 +238,34 @@ fn test_host() -> Host {
 
 // Events and buffers.
 
+#[derive(Default)]
 struct Events {
     items: Vec<EventParamValue>,
+    /// Listed after the parameter events.
+    notes: Vec<Note>,
+}
+
+/// An event for an instrument.
+enum Note {
+    Clap(EventNote),
+    Midi(EventMidi),
 }
 
 unsafe extern "C" fn events_size(list: *const InputEvents) -> u32 {
-    (*((*list).ctx as *const Events)).items.len() as u32
+    let events = &*((*list).ctx as *const Events);
+    (events.items.len() + events.notes.len()) as u32
 }
 
 unsafe extern "C" fn events_get(list: *const InputEvents, index: u32) -> *const EventHeader {
     let events = &*((*list).ctx as *const Events);
-    &events.items[index as usize].header
+    let i = index as usize;
+    match events.items.get(i) {
+        Some(p) => &p.header,
+        None => match &events.notes[i - events.items.len()] {
+            Note::Clap(e) => &e.header,
+            Note::Midi(e) => &e.header,
+        },
+    }
 }
 
 fn input_events(events: &Events) -> InputEvents {
@@ -280,7 +297,7 @@ fn param_event(id: u32, value: f64) -> EventParamValue {
 
 /// An empty list. The events sit in a box so the list's pointer to them survives the move out of here.
 fn no_events() -> (Box<Events>, InputEvents) {
-    let e = Box::new(Events { items: Vec::new() });
+    let e = Box::new(Events::default());
     let i = input_events(&e);
     (e, i)
 }
@@ -499,8 +516,7 @@ fn a_parameter_event_changes_the_audio_in_place_and_out_of_place() {
         assert!(((*plugin).activate)(plugin, 48000.0, 1, 512));
         let id = param_info(plugin, 0).id;
         let events = Events {
-            items: vec![param_event(id, 6.0)],
-        };
+            items: vec![param_event(id, 6.0)], ..Events::default() };
         let list = input_events(&events);
         let want = 0.25 * 10f32.powf(6.0 / 20.0);
 
@@ -564,8 +580,7 @@ fn process_does_not_allocate_even_with_events_and_a_transport() {
         assert!(((*plugin).activate)(plugin, 48000.0, 1, 512));
         let id = param_info(plugin, 0).id;
         let events = Events {
-            items: vec![param_event(id, -3.0), param_event(id, 3.0)],
-        };
+            items: vec![param_event(id, -3.0), param_event(id, 3.0)], ..Events::default() };
         let list = input_events(&events);
         let mut buf = Buffers::new(2, 512, 0.2);
         let mut out = buf.audio();
@@ -679,8 +694,7 @@ fn state_saves_and_restores_every_value() {
         let id = param_info(a, 0).id;
         let params: &PluginParams = ext(a, EXT_PARAMS);
         let events = Events {
-            items: vec![param_event(id, -9.5)],
-        };
+            items: vec![param_event(id, -9.5)], ..Events::default() };
         params_flush_once(a, &events);
 
         let state: &PluginState = ext(a, EXT_STATE);
@@ -767,8 +781,7 @@ fn per_channel_parameters_become_one_clap_parameter_for_each_channel() {
 
         // A write to one channel's parameter reaches that channel only.
         let events = Events {
-            items: vec![param_event(second.id, -6.0)],
-        };
+            items: vec![param_event(second.id, -6.0)], ..Events::default() };
         let list = input_events(&events);
         let mut buf = Buffers::new(4, 64, 0.5);
         let mut out = buf.audio();
@@ -792,8 +805,7 @@ fn per_channel_parameters_become_one_clap_parameter_for_each_channel() {
 
         // A global write to a per-channel id that does not exist is ignored.
         let stray = Events {
-            items: vec![param_event(9, 12.0)],
-        };
+            items: vec![param_event(9, 12.0)], ..Events::default() };
         params_flush_once(plugin, &stray);
         ((*plugin).destroy)(plugin);
     }
@@ -1011,5 +1023,226 @@ fn a_value_set_from_outside_the_host_is_sent_to_the_host() {
         ((*plugin).destroy)(plugin);
         assert!(!instances().iter().any(|l| l.plugin == "test.ruse.remote"), "the listener goes with the plugin");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+// An instrument that keeps every MIDI message it is given, and holds one constant level from the note's frame on.
+
+static HEARD: std::sync::Mutex<Vec<(u8, u8, u8, u32)>> = std::sync::Mutex::new(Vec::new());
+
+const TONE_LAYOUT: Layout = Layout {
+    inputs: &[],
+    outputs: &[BusInfo {
+        name: "Main",
+        channels: Channels::Range { min: 1, max: 2 },
+    }],
+};
+
+struct Tone {
+    params: ParamSet,
+    /// The frame in the next block the level changes at, and the level it changes to.
+    next: Option<(u32, f32)>,
+    level: f32,
+}
+
+impl Default for Tone {
+    fn default() -> Self {
+        Tone { params: ParamSet::with_channels(&[], 2), next: None, level: 0.0 }
+    }
+}
+
+impl RusePlugin for Tone {
+    fn layout(&self) -> Layout {
+        TONE_LAYOUT
+    }
+
+    fn params(&self) -> &ParamSet {
+        &self.params
+    }
+
+    fn prepare(&mut self, _setup: &Setup) {
+        self.level = 0.0;
+        self.next = None;
+    }
+
+    fn is_instrument(&self) -> bool {
+        true
+    }
+
+    fn midi(&mut self, status: u8, data1: u8, data2: u8, offset: u32) {
+        // Only tried, and only when there is room, so the allocation test can use this plugin too.
+        if let Ok(mut heard) = HEARD.try_lock() {
+            if heard.len() < heard.capacity() {
+                heard.push((status, data1, data2, offset));
+            }
+        }
+        self.next = Some((offset, if status & 0xF0 == 0x90 { data2 as f32 / 127.0 } else { 0.0 }));
+    }
+
+    fn process(&mut self, channels: &mut [&mut [f32]], _ctx: &ProcessContext) {
+        for i in 0..channels[0].len() {
+            if let Some((_, level)) = self.next.take_if(|n| n.0 as usize <= i) {
+                self.level = level;
+            }
+            for c in channels.iter_mut() {
+                // Adds, so an input that got in would show.
+                c[i] += self.level;
+            }
+        }
+        self.next = None;
+    }
+}
+
+static TONE_CONFIG: ruse_clap::Config = ruse_clap::Config {
+    id: "test.ruse.tone",
+    name: "Tone",
+    vendor: "RUSE tests",
+    url: "",
+    version: "0.0.1",
+    description: "Plays one level.",
+    features: &["instrument"],
+};
+static TONE_REGISTRY: ruse_clap::Registry = ruse_clap::Registry::new(&TONE_CONFIG);
+
+/// The tests that use `HEARD` take turns.
+static TONE_TURN: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+unsafe fn create_tone(host: &Host) -> *const Plugin {
+    let plugin = ruse_clap::wrapper::create_plugin::<Tone>(&TONE_REGISTRY, host, c"test.ruse.tone".as_ptr());
+    assert!(!plugin.is_null());
+    assert!(((*plugin).init)(plugin));
+    plugin
+}
+
+fn header(type_: u16, size: usize, time: u32) -> EventHeader {
+    EventHeader { size: size as u32, time, space_id: EVENT_SPACE_CORE, type_, flags: 0 }
+}
+
+fn note(type_: u16, time: u32, channel: i16, key: i16, velocity: f64) -> Note {
+    Note::Clap(EventNote { header: header(type_, size_of::<EventNote>(), time), note_id: -1, port_index: 0, channel, key, velocity })
+}
+
+fn midi(time: u32, data: [u8; 3]) -> Note {
+    Note::Midi(EventMidi { header: header(EVENT_MIDI, size_of::<EventMidi>(), time), port_index: 0, data })
+}
+
+#[test]
+fn an_instrument_has_a_note_port_and_no_audio_input() {
+    unsafe {
+        let host = test_host();
+        let gain = create_gain(&host);
+        assert!(((*gain).get_extension)(gain, EXT_NOTE_PORTS.as_ptr() as *const c_char).is_null(), "an effect takes no notes");
+        ((*gain).destroy)(gain);
+
+        let plugin = create_tone(&host);
+        let ports: &PluginAudioPorts = ext(plugin, EXT_AUDIO_PORTS);
+        assert_eq!(((ports.count)(plugin, true), (ports.count)(plugin, false)), (0, 1));
+        let mut info: AudioPortInfo = std::mem::zeroed();
+        assert!(!(ports.get)(plugin, 0, true, &mut info));
+        assert!((ports.get)(plugin, 0, false, &mut info));
+        assert_eq!((info.channel_count, info.in_place_pair, info.flags), (2, INVALID_ID, AUDIO_PORT_IS_MAIN));
+
+        let notes: &PluginNotePorts = ext(plugin, EXT_NOTE_PORTS);
+        assert_eq!(((notes.count)(plugin, true), (notes.count)(plugin, false)), (1, 0));
+        let mut info: NotePortInfo = std::mem::zeroed();
+        assert!(!(notes.get)(plugin, 1, true, &mut info));
+        assert!(!(notes.get)(plugin, 0, false, &mut info));
+        assert!((notes.get)(plugin, 0, true, &mut info));
+        assert_eq!(info.supported_dialects, NOTE_DIALECT_CLAP | NOTE_DIALECT_MIDI);
+        assert_eq!(info.preferred_dialect, NOTE_DIALECT_MIDI);
+        assert_eq!(text(&info.name), "Notes");
+
+        let cfg: &PluginConfigurableAudioPorts = ext(plugin, EXT_CONFIGURABLE_AUDIO_PORTS);
+        let ask = |is_input: bool, n: u32| AudioPortConfigurationRequest { is_input, port_index: 0, channel_count: n, port_type: null(), port_details: null() };
+        assert!(!(cfg.can_apply_configuration)(plugin, &ask(true, 1), 1), "there is no input to configure");
+        assert!(!(cfg.can_apply_configuration)(plugin, &ask(false, 3), 1));
+        assert!((cfg.apply_configuration)(plugin, &ask(false, 1), 1));
+        assert!((ports.get)(plugin, 0, false, &mut std::mem::zeroed()));
+        ((*plugin).destroy)(plugin);
+    }
+}
+
+/// Sends the events in one block of 64 frames and returns the messages the plugin got.
+unsafe fn heard(plugin: *const Plugin, notes: Vec<Note>, frames: usize) -> Vec<(u8, u8, u8, u32)> {
+    *HEARD.lock().unwrap() = Vec::with_capacity(256);
+    let events = Events { notes, ..Events::default() };
+    let list = input_events(&events);
+    let mut out = Buffers::new(2, 64, 0.0);
+    assert_eq!(process(plugin, None, &mut out.audio(), frames, &list, null(), 0), PROCESS_CONTINUE);
+    std::mem::take(&mut *HEARD.lock().unwrap())
+}
+
+#[test]
+fn clap_notes_and_midi_reach_an_instrument_as_midi() {
+    let _turn = TONE_TURN.lock().unwrap_or_else(|e| e.into_inner());
+    unsafe {
+        let host = test_host();
+        let plugin = create_tone(&host);
+        assert!(((*plugin).activate)(plugin, 48000.0, 1, 64));
+
+        let got = heard(
+            plugin,
+            vec![
+                note(EVENT_NOTE_ON, 3, 9, 36, 1.0),
+                // Quiet enough to round to 0, which MIDI reads as a note off.
+                note(EVENT_NOTE_ON, 4, 0, 60, 0.001),
+                note(EVENT_NOTE_OFF, 5, 9, 36, 0.5),
+                note(EVENT_NOTE_CHOKE, 6, 9, 36, 0.7),
+                midi(7, [0xB2, 7, 100]),
+                midi(8, [0xE0, 1, 64]),
+                // Past the end of the block.
+                note(EVENT_NOTE_ON, 900, 1, 61, 0.5),
+            ],
+            64,
+        );
+        assert_eq!(
+            got,
+            [(0x99, 36, 127, 3), (0x90, 60, 1, 4), (0x89, 36, 64, 5), (0x89, 36, 0, 6), (0xB2, 7, 100, 7), (0xE0, 1, 64, 8), (0x91, 61, 64, 63)]
+        );
+
+        // Every key of one channel, and one key of every channel.
+        assert_eq!(heard(plugin, vec![note(EVENT_NOTE_OFF, 0, 2, -1, 0.0), note(EVENT_NOTE_CHOKE, 1, 2, -1, 0.0)], 64), [(0xB2, 123, 0, 0), (0xB2, 120, 0, 1)]);
+        let all = heard(plugin, vec![note(EVENT_NOTE_OFF, 0, -1, 60, 0.0)], 64);
+        assert_eq!(all, (0..16).map(|c| (0x80 | c, 60, 0, 0)).collect::<Vec<_>>());
+
+        // A block with no frames still delivers.
+        assert_eq!(heard(plugin, vec![note(EVENT_NOTE_ON, 0, 0, 60, 1.0)], 0), [(0x90, 60, 127, 0)]);
+
+        // What isn't a note for this port is left alone.
+        let mut elsewhere = note(EVENT_NOTE_ON, 0, 0, 60, 1.0);
+        let mut other_space = note(EVENT_NOTE_ON, 0, 0, 60, 1.0);
+        let mut short = note(EVENT_NOTE_ON, 0, 0, 60, 1.0);
+        if let (Note::Clap(a), Note::Clap(b), Note::Clap(c)) = (&mut elsewhere, &mut other_space, &mut short) {
+            a.port_index = 1;
+            b.header.space_id = 7;
+            c.header.size = 20;
+        }
+        let refused = vec![elsewhere, other_space, short, note(EVENT_NOTE_ON, 0, 0, -1, 1.0), note(EVENT_NOTE_ON, 0, 0, 128, 1.0), midi(0, [0xF8, 0, 0]), midi(0, [0x40, 0, 0])];
+        assert_eq!(heard(plugin, refused, 64), []);
+        ((*plugin).destroy)(plugin);
+    }
+}
+
+#[test]
+fn an_instrument_starts_from_silence_and_plays_from_the_notes_frame() {
+    let _turn = TONE_TURN.lock().unwrap_or_else(|e| e.into_inner());
+    unsafe {
+        let host = test_host();
+        let plugin = create_tone(&host);
+        assert!(((*plugin).activate)(plugin, 48000.0, 1, 64));
+        let events = Events { notes: vec![note(EVENT_NOTE_ON, 10, 0, 60, 1.0)], ..Events::default() };
+        let list = input_events(&events);
+        // What was in the output, and an input a host had no business sending, stay out of the sound.
+        let mut stray = Buffers::new(2, 64, 0.5);
+        let mut out = Buffers::new(2, 64, 0.25);
+        assert_eq!(process(plugin, Some(&mut stray.audio()), &mut out.audio(), 64, &list, null(), 0), PROCESS_CONTINUE);
+        for c in &out.data {
+            assert!(c[..10].iter().all(|v| *v == 0.0), "{:?}", &c[..12]);
+            assert!(c[10..].iter().all(|v| *v == 1.0), "{:?}", &c[8..12]);
+        }
+        let before = count();
+        process(plugin, None, &mut out.audio(), 64, &list, null(), 64);
+        assert_eq!(count() - before, 0, "playing a note allocated");
+        ((*plugin).destroy)(plugin);
     }
 }

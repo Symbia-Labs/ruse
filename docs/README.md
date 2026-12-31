@@ -6,7 +6,7 @@
 | [Tools](tools.md) | The MCP tools, the `ruse-mcp` commands, and the files a plugin is made of |
 | [Graph format](graph-format.md) | Describing a plugin as a graph: nodes, arguments, expressions, modulators and meters |
 | [Blocks](blocks.md) | Every block with its arguments, ranges and defaults |
-| [Gates](gates.md) | The seven checks every plugin must pass, and what they do not cover |
+| [Gates](gates.md) | The checks every plugin must pass, and what they do not cover |
 | [Packaging](packaging.md) | Building CLAP and Audio Unit bundles, installing them, and sharing a plugin |
 | [Live control](live-control.md) | Reading and setting a plugin's parameters while it runs in a host, from an agent |
 | [Examples](examples.md) | The plugins RUSE ships, and things to ask an agent about each |
