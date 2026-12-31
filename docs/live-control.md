@@ -9,11 +9,18 @@ API, for one, has nothing for the Fairlight mixer's plugins.
 When a host creates an instance of a RUSE plugin, AU or CLAP, the instance:
 
 1. listens on a free port on 127.0.0.1, and
-2. writes `~/Library/Application Support/RUSE/instances/<pid>-<n>.json`, readable only
+2. writes `~/Library/Application Support/RUSE/instances/<pid>-<port>.json`, readable only
    by you, with the plugin's name, the host process, the port and a random token.
 
 When the host removes the instance, the listener stops and the file is deleted. A file
 left by a host that crashed is deleted the next time `live_instances` looks.
+
+The instance's id is the file's name without `.json`: the host's process id and the port.
+Two instances can't hold one port, so ids stay unique across all the plugins in a host.
+Read an id from the list rather than building one. Plugins packaged with RUSE 0.3.0 count
+from 0 instead of using the port, and each plugin counts for itself, so two different
+plugins in one host can claim the same id and only the later one is listed. Package them
+again to fix that.
 
 Writes go through `ParamSet::set_plain_ch`, the same control-side path as the host's
 own, and the plugin reads them at its next block. The listener never touches the audio
@@ -43,7 +50,7 @@ is running. With two of the same plugin running, label each one after its track:
 
 ```
 live_instances
-live_label {"instance": "4211-0", "label": "Dialogue"}
+live_label {"instance": "4211-52144", "label": "Dialogue"}
 live_set   {"instance": "Dialogue", "values": {"low_cut_hz": 90, "presence_db": 2.5}}
 ```
 

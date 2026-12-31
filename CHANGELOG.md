@@ -4,6 +4,10 @@ Each release lists what changed for people building plugins with RUSE. A change 
 
 ## Unreleased
 
+### Framework
+
+- Live control lists every plugin in a host. Two different RUSE plugins in one process could claim the same instance id, and the later one overwrote the earlier one's file, so the earlier one dropped out of `live_instances`. Removing either plugin then deleted the file for both. An id is now the process id and the instance's port, such as `4211-52144`. Plugins packaged with 0.3.0 keep the old ids until you package them again.
+
 ### Packaging
 
 - A plugin can use crates of its own. `package_plugin`, `update_plugin` and `set_graph` rewrite the plugin's `Cargo.toml`, and they now keep the entries you added under `[dependencies]`. Before, they dropped them and the plugin stopped building.

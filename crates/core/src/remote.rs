@@ -2,9 +2,9 @@
 //!
 //! A host such as DaVinci Resolve gives an agent no way to reach a plugin's parameters.
 //! So each running instance listens on its own port on 127.0.0.1 and writes a small file
-//! that says where: `~/Library/Application Support/RUSE/instances/<pid>-<n>.json` with the
-//! plugin, the host process, the port and a token. The file is readable only by its owner,
-//! and every request must carry the token.
+//! that says where: `~/Library/Application Support/RUSE/instances/<pid>-<port>.json` with
+//! the plugin, the host process, the port and a token. The file is readable only by its
+//! owner, and every request must carry the token.
 //!
 //! The protocol is one JSON request per line, one JSON reply per line:
 //!
@@ -28,12 +28,10 @@ use crate::value::{parse, Json};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::Duration;
-
-static SEQUENCE: AtomicU32 = AtomicU32::new(0);
 
 /// Who the instance is, written to its file.
 #[derive(Clone, Debug)]
@@ -53,7 +51,7 @@ pub type OnSet = Box<dyn Fn(usize, Option<usize>) + Send + Sync>;
 /// A running instance's listener. Dropping it stops the listener and removes the file.
 pub struct Remote {
     stop: Arc<AtomicBool>,
-    thread: Option<JoinHandle<()>>,
+    thread: Option<JoinHandle<TcpListener>>,
     file: PathBuf,
     pub port: u16,
 }
@@ -152,7 +150,10 @@ impl Remote {
         let port = listener.local_addr().ok()?.port();
         let dir = directory();
         std::fs::create_dir_all(&dir).ok()?;
-        let id = format!("{}-{}", std::process::id(), SEQUENCE.fetch_add(1, Ordering::Relaxed));
+        // The port, not a counter: every plugin is a library with its own statics, so two
+        // plugins in one host would count the same numbers and overwrite each other's file.
+        // The system gives a port to one listener at a time.
+        let id = format!("{}-{port}", std::process::id());
         let file = dir.join(format!("{id}.json"));
         let card = Arc::new(Mutex::new(Card { id, identity, port, token: token(), label: String::new() }));
         write_private(&file, &card.lock().ok()?.file_json().pretty()).ok()?;
@@ -169,9 +170,9 @@ impl Remote {
 impl Drop for Remote {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Relaxed);
-        if let Some(t) = self.thread.take() {
-            let _ = t.join();
-        }
+        // The listener comes back from the thread and closes after the file is gone. Closed
+        // sooner, its port could go to a new instance, whose file has this same name.
+        let _listener = self.thread.take().and_then(|t| t.join().ok());
         let _ = std::fs::remove_file(&self.file);
     }
 }
@@ -181,7 +182,7 @@ struct Hooks {
     ext: Option<Arc<dyn Extension>>,
 }
 
-fn serve(listener: TcpListener, params: ParamSet, card: Arc<Mutex<Card>>, file: PathBuf, stop: Arc<AtomicBool>, on_set: Option<OnSet>, ext: Option<Arc<dyn Extension>>) {
+fn serve(listener: TcpListener, params: ParamSet, card: Arc<Mutex<Card>>, file: PathBuf, stop: Arc<AtomicBool>, on_set: Option<OnSet>, ext: Option<Arc<dyn Extension>>) -> TcpListener {
     let hooks = Hooks { on_set, ext };
     while !stop.load(Ordering::Relaxed) {
         match listener.accept() {
@@ -192,6 +193,7 @@ fn serve(listener: TcpListener, params: ParamSet, card: Arc<Mutex<Card>>, file: 
             Err(_) => std::thread::sleep(Duration::from_millis(50)),
         }
     }
+    listener
 }
 
 fn talk(stream: TcpStream, params: &ParamSet, card: &Mutex<Card>, file: &PathBuf, stop: &AtomicBool, hooks: &Hooks) -> std::io::Result<()> {
@@ -435,12 +437,16 @@ mod tests {
         // The file lists it, privately.
         let files: Vec<_> = std::fs::read_dir(&dir).unwrap().flatten().map(|e| e.path()).collect();
         assert_eq!(files.len(), 1);
+        // Named by its port, which no other plugin library in the process can hold.
+        let name = format!("{}-{}", std::process::id(), remote.port);
+        assert_eq!(files[0].file_stem().and_then(|f| f.to_str()), Some(name.as_str()));
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
             assert_eq!(std::fs::metadata(&files[0]).unwrap().permissions().mode() & 0o777, 0o600);
         }
         let card = parse(&std::fs::read_to_string(&files[0]).unwrap()).unwrap();
+        assert_eq!(card.get("id").and_then(Json::as_str), Some(name.as_str()));
         assert_eq!(card.get("plugin").and_then(Json::as_str), Some("test-eq"));
         assert_eq!(card.get("port").and_then(Json::as_f64), Some(remote.port as f64));
         let tok = card.get("token").and_then(Json::as_str).unwrap().to_string();
