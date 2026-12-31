@@ -11,6 +11,7 @@ This page is for people who write DSP by hand or work on RUSE itself. To build p
 | `ruse-host` | WAV files, test signals, offline rendering with measurements, and the gates |
 | `ruse-clap` | The CLAP wrapper, and `ruse-clap-verify`, which loads a built bundle and exercises it |
 | `ruse-au` | The Audio Unit v2 wrapper for macOS, and `ruse-au-verify`, which loads a built component and exercises it |
+| `ruse-web` | The WebAssembly wrapper, for a plugin in a browser |
 | `ruse-mcp` | The MCP server and the `ruse-mcp` command |
 | `ruse-gain` | The smallest complete plugin, shown below |
 | `ruse-tape` | A multichannel tape machine, the large test case for channels and parameters |
@@ -32,7 +33,7 @@ pub trait Plugin: Send {
 }
 ```
 
-An instrument also overrides `is_instrument` and takes MIDI through `midi`.
+An instrument also overrides `is_instrument`, declares no input bus and takes MIDI through `midi`, on the audio thread. The wrapper calls `midi` before `process` with each message and the frame of that block it falls on, and hands `process` silent buffers to fill.
 
 A plugin with a sidechain declares a second input bus and overrides `process_with_sidechain`, which hosts call in place of `process` with one read-only slice per sidechain channel. A host with nothing routed there passes silence or no slices at all. A graph plugin gets its sidechain bus generated when the graph listens to one.
 
@@ -101,6 +102,8 @@ Each block has measured tests, such as the response of every filter type, the st
 ## The CLAP wrapper
 
 The wrapper exposes a plugin's first input bus as one CLAP audio port in and one out. The host can change the channel count within the range the plugin declares. A per-channel parameter appears as one CLAP parameter for each channel, and the ids of the existing ones stay put when the count changes. Latency and tail come from values the audio thread keeps current, and a change of latency reaches the host on its main thread. A plugin with a sidechain bus gets a second input port, which is not the main port, and its audio reaches `process_with_sidechain`. A port the host leaves unconnected reads as silence.
+
+An instrument has a note port in place of the audio input. The port takes CLAP notes and MIDI, and the wrapper turns both into calls to `midi`. A CLAP event for every key becomes All Notes Off or All Sound Off, and one for every channel goes to all sixteen. MIDI has no way to cut one key short, so a choke of one key arrives as a note off. Note expressions are left out, and the wrapper does not tell the host when a note has finished sounding.
 
 The audio thread alone runs `process`. The wrapper's main-thread calls work through a shared handle to the plugin's `ParamSet`. Parameter values arrive at the start of each block, so automation is not yet sample-accurate.
 

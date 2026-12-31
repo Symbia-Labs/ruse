@@ -31,7 +31,7 @@ fn copy_example(src: &Path, dst: &Path) -> std::io::Result<()> {
 }
 
 /// The examples a new workspace starts with: those RUSE builds from a manifest. Packaging crates are left
-/// out, because package_plugin writes them again, and so are hand-built ones such as the 808, whose bundle
+/// out, because package_plugin writes them again, and so are hand-built ones such as Plugin Host, whose bundle
 /// script expects the RUSE checkout around it.
 fn examples(ruse: &Path) -> Vec<PathBuf> {
     let Ok(entries) = std::fs::read_dir(ruse.join("examples")) else {
@@ -106,12 +106,12 @@ mod tests {
         let toml = std::fs::read_to_string(dir.join("Cargo.toml")).unwrap();
         assert!(toml.contains("members = [\"plugins/*\"]"));
         assert!(toml.contains("crates/core"));
-        for name in ["warm-saturator", "bus-compressor", "harmonic-eq"] {
+        for name in ["warm-saturator", "bus-compressor", "harmonic-eq", "kit-808"] {
             let p = dir.join("plugins").join(name);
             assert!(p.join("manifest.json").is_file(), "{} was not copied", name);
             assert!(!p.join("dist").exists() && !p.join("renders").exists(), "{} copied build output", name);
         }
-        assert!(!dir.join("plugins/kit-808").exists());
+        assert!(!dir.join("plugins/plugin-host-au").exists());
         assert!(!dir.join("plugins/warm-saturator-au").exists());
         assert!(create(&dir, &ruse(), Path::new("ruse-mcp")).is_err(), "a second new in the same folder must refuse");
         std::fs::remove_dir_all(&dir).unwrap();

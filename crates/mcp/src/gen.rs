@@ -143,7 +143,12 @@ pub fn lib_rs(m: &Manifest) -> String {
     o.push_str("#![forbid(unsafe_code)]\n\nmod declaration;\npub mod dsp;\n\n");
     o.push_str("pub use declaration::{Params, MAX_CHANNELS, PARAMS};\n");
     o.push_str("use ruse_core::{BusInfo, Channels, Layout, ParamSet, Plugin, ProcessContext, Setup};\n\n");
-    if keyed {
+    if m.instrument {
+        o.push_str(&format!(
+            "const LAYOUT: Layout = Layout {{\n    inputs: &[],\n    outputs: &[BusInfo {{\n        name: \"Main\",\n        channels: Channels::Range {{ min: {}, max: {} }},\n    }}],\n}};\n\n",
+            m.min_channels, m.max_channels
+        ));
+    } else if keyed {
         // The sidechain is mono or stereo, whatever the main bus carries.
         o.push_str(&format!(
             "const LAYOUT: Layout = Layout {{\n    inputs: &[\n        BusInfo {{\n            name: \"Main\",\n            channels: Channels::Range {{ min: {}, max: {} }},\n        }},\n        BusInfo {{\n            name: \"Sidechain\",\n            channels: Channels::Range {{ min: 1, max: 2 }},\n        }},\n    ],\n    outputs: &[BusInfo {{\n        name: \"Main\",\n        channels: Channels::SameAsInput,\n    }}],\n}};\n\n",
@@ -177,8 +182,13 @@ pub fn lib_rs(m: &Manifest) -> String {
     } else {
         ""
     };
+    let plays = if m.instrument {
+        "\n\n    fn is_instrument(&self) -> bool {\n        true\n    }\n\n    fn midi(&mut self, status: u8, data1: u8, data2: u8, offset: u32) {\n        self.state.midi(status, data1, data2, offset);\n    }"
+    } else {
+        ""
+    };
     o.push_str(&format!(
-        "impl Plugin for {ty} {{\n    fn layout(&self) -> Layout {{\n        LAYOUT\n    }}\n\n    fn params(&self) -> &ParamSet {{\n        &self.params\n    }}\n\n    fn prepare(&mut self, setup: &Setup) {{\n        self.state.prepare(setup);\n    }}\n\n    fn latency_samples(&self) -> u32 {{\n        self.state.latency_samples()\n    }}\n\n    fn tail_samples(&self) -> u32 {{\n        {tail}\n    }}\n\n    fn process(&mut self, channels: &mut [&mut [f32]], ctx: &ProcessContext) {{\n        self.state.process(&Params::new(&self.params), channels, ctx);\n    }}{with_sidechain}\n}}\n"
+        "impl Plugin for {ty} {{\n    fn layout(&self) -> Layout {{\n        LAYOUT\n    }}\n\n    fn params(&self) -> &ParamSet {{\n        &self.params\n    }}\n\n    fn prepare(&mut self, setup: &Setup) {{\n        self.state.prepare(setup);\n    }}\n\n    fn latency_samples(&self) -> u32 {{\n        self.state.latency_samples()\n    }}\n\n    fn tail_samples(&self) -> u32 {{\n        {tail}\n    }}\n\n    fn process(&mut self, channels: &mut [&mut [f32]], ctx: &ProcessContext) {{\n        self.state.process(&Params::new(&self.params), channels, ctx);\n    }}{with_sidechain}{plays}\n}}\n"
     ));
     o
 }
@@ -354,9 +364,10 @@ pub fn au_lib_rs(m: &Manifest) -> String {
     o
 }
 
-/// The starting point for `src/dsp.rs`. It passes audio through unchanged.
-pub fn dsp_template() -> String {
-    include_str!("dsp_template.txt").to_string()
+/// The starting point for `src/dsp.rs`. An effect passes audio through unchanged, and an instrument plays a sine
+/// for each key.
+pub fn dsp_template(m: &Manifest) -> String {
+    if m.instrument { include_str!("synth_template.txt") } else { include_str!("dsp_template.txt") }.to_string()
 }
 
 /// The first line of a dsp.rs that was generated from a graph. It tells a later change from agent-written code.
@@ -495,7 +506,19 @@ mod tests {
         assert!(cargo_toml(&m).contains("name = \"plugin-warm-saturator\""));
         assert!(render_bin(&m).contains("plugin_warm_saturator::WarmSaturator::new"));
         assert!(gates_test(&m).contains("plugin_warm_saturator::WarmSaturator::new"));
-        assert!(dsp_template().contains("pub fn process"));
+        assert!(dsp_template(&m).contains("pub fn process"));
+        assert!(!lib_rs(&m).contains("is_instrument"));
+    }
+
+    #[test]
+    fn an_instrument_has_no_input_and_hands_midi_to_its_dsp() {
+        let m = manifest::parse(&json::parse(r#"{"name":"organ","type":"instrument","description":"d","parameters":[]}"#).unwrap()).unwrap();
+        let lib = lib_rs(&m);
+        assert!(lib.contains("inputs: &[],"), "{}", lib);
+        assert!(lib.contains("Channels::Range { min: 1, max: 2 }"));
+        assert!(lib.contains("fn is_instrument(&self) -> bool {\n        true"));
+        assert!(lib.contains("self.state.midi(status, data1, data2, offset);"));
+        assert!(dsp_template(&m).contains("pub fn midi(&mut self, status: u8, data1: u8, data2: u8, offset: u32)"));
     }
 
     #[test]

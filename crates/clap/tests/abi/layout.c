@@ -49,6 +49,15 @@ int main(void) {
    O(clap_event_param_value_t, note_id);
    O(clap_event_param_value_t, channel);
    O(clap_event_param_value_t, value);
+   S(clap_event_note_t);
+   O(clap_event_note_t, note_id);
+   O(clap_event_note_t, port_index);
+   O(clap_event_note_t, channel);
+   O(clap_event_note_t, key);
+   O(clap_event_note_t, velocity);
+   S(clap_event_midi_t);
+   O(clap_event_midi_t, port_index);
+   O(clap_event_midi_t, data);
    S(clap_event_transport_t);
    O(clap_event_transport_t, flags);
    O(clap_event_transport_t, song_pos_seconds);
@@ -64,6 +73,12 @@ int main(void) {
    O(clap_audio_port_info_t, flags);
    O(clap_audio_port_info_t, port_type);
    O(clap_audio_port_info_t, in_place_pair);
+   S(clap_note_port_info_t);
+   O(clap_note_port_info_t, supported_dialects);
+   O(clap_note_port_info_t, preferred_dialect);
+   O(clap_note_port_info_t, name);
+   S(clap_plugin_note_ports_t);
+   O(clap_plugin_note_ports_t, get);
    S(clap_audio_port_configuration_request_t);
    O(clap_audio_port_configuration_request_t, channel_count);
    O(clap_audio_port_configuration_request_t, port_type);
@@ -86,5 +101,7 @@ int main(void) {
    S(clap_plugin_latency_t);
    S(clap_plugin_tail_t);
    S(clap_host_latency_t);
+   printf("note events %d %d %d %d\n", CLAP_EVENT_NOTE_ON, CLAP_EVENT_NOTE_OFF, CLAP_EVENT_NOTE_CHOKE, CLAP_EVENT_MIDI);
+   printf("note dialects %d %d, extension %s\n", CLAP_NOTE_DIALECT_CLAP, CLAP_NOTE_DIALECT_MIDI, CLAP_EXT_NOTE_PORTS);
    return 0;
 }

@@ -139,7 +139,9 @@ dependencies = [
 name = "plugin-kit-808"
 version = "0.0.1"
 dependencies = [
+ "ruse-blocks",
  "ruse-core",
+ "ruse-host",
 ]
 
 [[package]]
@@ -148,6 +150,22 @@ version = "0.0.1"
 dependencies = [
  "plugin-kit-808",
  "ruse-au",
+]
+
+[[package]]
+name = "plugin-kit-808-clap"
+version = "0.0.1"
+dependencies = [
+ "plugin-kit-808",
+ "ruse-clap",
+]
+
+[[package]]
+name = "plugin-kit-808-web"
+version = "0.0.1"
+dependencies = [
+ "plugin-kit-808",
+ "ruse-web",
 ]
 
 [[package]]
@@ -305,6 +323,13 @@ dependencies = [
 
 [[package]]
 name = "ruse-tape"
+version = "0.3.0"
+dependencies = [
+ "ruse-core",
+]
+
+[[package]]
+name = "ruse-web"
 version = "0.3.0"
 dependencies = [
  "ruse-core",

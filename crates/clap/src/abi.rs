@@ -39,6 +39,7 @@ pub const EXT_PARAMS: &[u8] = b"clap.params\0";
 pub const EXT_STATE: &[u8] = b"clap.state\0";
 pub const EXT_LATENCY: &[u8] = b"clap.latency\0";
 pub const EXT_TAIL: &[u8] = b"clap.tail\0";
+pub const EXT_NOTE_PORTS: &[u8] = b"clap.note-ports\0";
 pub const PORT_MONO: &[u8] = b"mono\0";
 pub const PORT_STEREO: &[u8] = b"stereo\0";
 
@@ -54,7 +55,14 @@ pub const PROCESS_ERROR: i32 = 0;
 pub const PROCESS_CONTINUE: i32 = 1;
 
 pub const EVENT_SPACE_CORE: u16 = 0;
+pub const EVENT_NOTE_ON: u16 = 0;
+pub const EVENT_NOTE_OFF: u16 = 1;
+pub const EVENT_NOTE_CHOKE: u16 = 2;
 pub const EVENT_PARAM_VALUE: u16 = 5;
+pub const EVENT_MIDI: u16 = 10;
+
+pub const NOTE_DIALECT_CLAP: u32 = 1 << 0;
+pub const NOTE_DIALECT_MIDI: u32 = 1 << 1;
 
 pub const TRANSPORT_HAS_TEMPO: u32 = 1 << 0;
 pub const TRANSPORT_HAS_SECONDS_TIMELINE: u32 = 1 << 2;
@@ -177,6 +185,26 @@ pub struct EventParamValue {
     pub value: f64,
 }
 
+/// A note on, off or choke. A port, channel or key of -1 means all of them.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct EventNote {
+    pub header: EventHeader,
+    pub note_id: i32,
+    pub port_index: i16,
+    pub channel: i16,
+    pub key: i16,
+    pub velocity: f64,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct EventMidi {
+    pub header: EventHeader,
+    pub port_index: u16,
+    pub data: [u8; 3],
+}
+
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct EventTransport {
@@ -223,6 +251,20 @@ pub struct AudioPortInfo {
 pub struct PluginAudioPorts {
     pub count: unsafe extern "C" fn(plugin: *const Plugin, is_input: bool) -> u32,
     pub get: unsafe extern "C" fn(plugin: *const Plugin, index: u32, is_input: bool, info: *mut AudioPortInfo) -> bool,
+}
+
+#[repr(C)]
+pub struct NotePortInfo {
+    pub id: ClapId,
+    pub supported_dialects: u32,
+    pub preferred_dialect: u32,
+    pub name: [c_char; NAME_SIZE],
+}
+
+#[repr(C)]
+pub struct PluginNotePorts {
+    pub count: unsafe extern "C" fn(plugin: *const Plugin, is_input: bool) -> u32,
+    pub get: unsafe extern "C" fn(plugin: *const Plugin, index: u32, is_input: bool, info: *mut NotePortInfo) -> bool,
 }
 
 #[repr(C)]

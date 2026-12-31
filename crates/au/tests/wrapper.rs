@@ -1,7 +1,7 @@
 //! Drives the wrapper through its interface from inside one process, the way a host does.
 #![cfg(target_os = "macos")]
 
-use ruse_au::check::{description, run, Report};
+use ruse_au::check::{description, description_of, run, Report};
 use ruse_au::sys::*;
 use ruse_core::{BusInfo, Channels, Layout, ParamInfo, ParamSet, Plugin, ProcessContext, Setup};
 use ruse_host::alloc::{count, CountingAlloc};
@@ -136,6 +136,94 @@ fn a_per_channel_plugin_with_a_choice_and_a_toggle_passes_every_check() {
     let mut r = Report::new(false);
     unsafe { run(probe_factory, desc(b"Prob"), &mut r) };
     assert!(r.all_passed(), "{}", failures(&r));
+}
+
+// An instrument: one decaying tone per key, started on the frame the note asks for.
+
+const TONES_PARAMS: [ParamInfo; 1] = [ParamInfo {
+    description: "How loud it plays.",
+    group: "Mix",
+    ..ParamInfo::knob("level", "Level", "dB", -24.0, 0.0, -12.0)
+}];
+
+struct Tones {
+    params: ParamSet,
+    rate: f32,
+    /// For each key: frames until it starts, its phase and its level.
+    keys: [(u32, f32, f32); 128],
+}
+
+impl Default for Tones {
+    fn default() -> Self {
+        Tones { params: ParamSet::with_channels(&TONES_PARAMS, 2), rate: 48000.0, keys: [(0, 0.0, 0.0); 128] }
+    }
+}
+
+impl Plugin for Tones {
+    fn layout(&self) -> Layout {
+        Layout { inputs: &[], outputs: &[BusInfo { name: "Main", channels: Channels::Range { min: 1, max: 2 } }] }
+    }
+
+    fn params(&self) -> &ParamSet {
+        &self.params
+    }
+
+    fn prepare(&mut self, setup: &Setup) {
+        self.rate = setup.sample_rate;
+        self.keys = [(0, 0.0, 0.0); 128];
+    }
+
+    fn is_instrument(&self) -> bool {
+        true
+    }
+
+    fn midi(&mut self, status: u8, data1: u8, data2: u8, offset: u32) {
+        match status & 0xF0 {
+            0x90 if data2 > 0 => self.keys[data1 as usize] = (offset, 0.0, data2 as f32 / 1270.0),
+            0xB0 if data1 == 120 || data1 == 123 => self.keys = [(0, 0.0, 0.0); 128],
+            _ => {}
+        }
+    }
+
+    fn process(&mut self, channels: &mut [&mut [f32]], _ctx: &ProcessContext) {
+        let gain = 10f32.powf(self.params.at(0).get() / 20.0);
+        for (k, (wait, phase, level)) in self.keys.iter_mut().enumerate() {
+            let step = 0.01 + k as f32 * 0.002;
+            for i in 0..channels[0].len() {
+                if *wait > 0 {
+                    *wait -= 1;
+                    continue;
+                }
+                *phase += step;
+                *level *= 0.9999;
+                for c in channels.iter_mut() {
+                    c[i] += phase.sin() * *level * gain;
+                }
+            }
+        }
+    }
+}
+
+unsafe extern "C" fn tones_factory(desc: *const AudioComponentDescription) -> *mut PlugInInterface {
+    ruse_au::wrapper::create::<Tones>(desc)
+}
+
+#[test]
+fn an_instrument_passes_every_check() {
+    let mut r = Report::new(false);
+    unsafe { run(tones_factory, description_of("aumu", "Tone", "Test").unwrap(), &mut r) };
+    assert!(r.all_passed(), "{}", failures(&r));
+    assert!(r.lines.iter().any(|l| l.0 == "notes"));
+}
+
+#[test]
+fn the_type_has_to_match_what_the_plugin_is() {
+    for (factory, component_type) in [(tones_factory as FactoryFunction, "aufx"), (GainFactory as FactoryFunction, "aumu")] {
+        let mut r = Report::new(false);
+        unsafe { run(factory, description_of(component_type, "Tone", "Test").unwrap(), &mut r) };
+        assert!(!r.all_passed(), "{} passed as the wrong type", component_type);
+    }
+    assert!(description_of("aumf", "Tone", "Test").is_none());
 }
 
 #[test]

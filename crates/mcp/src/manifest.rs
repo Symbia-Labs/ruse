@@ -41,6 +41,8 @@ pub struct Package {
 
 #[derive(Clone, Debug)]
 pub struct Manifest {
+    /// An instrument plays MIDI and has no audio input. Everything else is an effect.
+    pub instrument: bool,
     pub name: String,
     pub title: String,
     pub description: String,
@@ -308,6 +310,14 @@ impl Package {
         }
     }
 
+    /// The features a host files an instrument under have to say it is one.
+    pub fn mark_instrument(&mut self) {
+        if !self.features.iter().any(|f| f == "instrument") {
+            self.features.retain(|f| f != "audio-effect");
+            self.features.insert(0, "instrument".to_string());
+        }
+    }
+
     /// Fills the defaults for a plugin called `name` and checks every field.
     pub fn complete(&mut self, name: &str) -> Result<(), String> {
         self.vendor = self.vendor.trim().to_string();
@@ -430,8 +440,9 @@ fn default_au_subtype(name: &str) -> String {
 
 /// The version of the manifest format this RUSE writes. A manifest without one is format 1.
 /// Raise it when a change means an older RUSE would read a manifest wrongly, and say what changed
-/// in CHANGELOG.md.
-pub const FORMAT: u32 = 1;
+/// in CHANGELOG.md. Format 2 added instruments. An effect is still written as format 1, which earlier
+/// versions read.
+pub const FORMAT: u32 = 2;
 
 pub fn parse(j: &Json) -> Result<Manifest, String> {
     let format = number(j, "format", "format")?.unwrap_or(1.0);
@@ -454,9 +465,14 @@ pub fn parse(j: &Json) -> Result<Manifest, String> {
     let description = text(j, "description")
         .filter(|s| !s.is_empty())
         .ok_or("description is required: one or two sentences on what the plugin does")?;
+    let instrument = match text(j, "type").as_deref() {
+        None | Some("effect") => false,
+        Some("instrument") => true,
+        Some(other) => return Err(format!("type '{}' is not one of effect or instrument", other)),
+    };
     let title = text(j, "title").filter(|s| !s.is_empty()).unwrap_or_else(|| title_of(&name));
     let min_channels = number(j, "channels_min", "channels_min")?.unwrap_or(1.0);
-    let max_channels = number(j, "channels_max", "channels_max")?.unwrap_or(64.0);
+    let max_channels = number(j, "channels_max", "channels_max")?.unwrap_or(if instrument { 2.0 } else { 64.0 });
     if min_channels < 1.0 || max_channels > 64.0 || min_channels > max_channels || min_channels.fract() != 0.0 || max_channels.fract() != 0.0 {
         return Err("channels_min and channels_max must be whole numbers with 1 <= min <= max <= 64".to_string());
     }
@@ -475,6 +491,9 @@ pub fn parse(j: &Json) -> Result<Manifest, String> {
     let package = match j.get("package") {
         Some(p @ Json::Obj(_)) => {
             let mut pkg = Package::from_json(p);
+            if instrument {
+                pkg.mark_instrument();
+            }
             pkg.complete(&name)?;
             Some(pkg)
         }
@@ -482,12 +501,16 @@ pub fn parse(j: &Json) -> Result<Manifest, String> {
     };
     let graph = match j.get("graph") {
         None | Some(Json::Null) => None,
+        Some(_) if instrument => {
+            return Err("graph: a graph has no MIDI input or voices, so an instrument cannot be built from one. Leave the graph out and write dsp.rs with write_dsp".to_string());
+        }
         Some(g) => {
             check_graph(g, &params)?;
             Some(g.clone())
         }
     };
     Ok(Manifest {
+        instrument,
         name,
         title,
         description,
@@ -540,7 +563,7 @@ impl Manifest {
             })
             .collect();
         let mut items: Vec<(&str, Json)> = vec![
-            ("format", Json::Num(FORMAT as f64)),
+            ("format", Json::Num(if self.instrument { 2.0 } else { 1.0 })),
             ("name", Json::str(&self.name)),
             ("title", Json::str(&self.title)),
             ("description", Json::str(&self.description)),
@@ -548,6 +571,9 @@ impl Manifest {
             ("channels_max", Json::Num(self.max_channels as f64)),
             ("parameters", Json::Arr(params)),
         ];
+        if self.instrument {
+            items.insert(2, ("type", Json::str("instrument")));
+        }
         if let Some(p) = &self.package {
             items.push(("package", p.to_json()));
         }
@@ -610,11 +636,32 @@ mod tests {
     #[test]
     fn the_format_is_written_and_a_newer_one_is_refused() {
         let m = manifest("[]").unwrap();
-        assert_eq!(m.to_json().get("format").and_then(|f| f.as_f64()), Some(FORMAT as f64));
+        assert_eq!(m.to_json().get("format").and_then(|f| f.as_f64()), Some(1.0), "an effect stays readable by earlier versions");
         assert!(with_format("1").is_ok(), "format 1 reads");
         let e = with_format(&(FORMAT + 1).to_string()).unwrap_err();
         assert!(e.contains("Update RUSE"), "{}", e);
         assert!(with_format("0").is_err() && with_format("1.5").is_err());
+    }
+
+    fn instrument(rest: &str) -> Result<Manifest, String> {
+        parse(&json::parse(&format!(r#"{{"name":"organ","type":"instrument","description":"d","parameters":[]{}}}"#, rest)).unwrap())
+    }
+
+    #[test]
+    fn an_instrument_says_so_and_reads_back_the_same() {
+        let m = instrument(r#","package":{"vendor":"V","features":["audio-effect","synthesizer"]}"#).unwrap();
+        assert!(m.instrument);
+        assert_eq!(m.max_channels, 2);
+        assert_eq!(m.package.as_ref().unwrap().features, ["instrument", "synthesizer"]);
+        let j = m.to_json();
+        assert_eq!(j.get("format").and_then(|f| f.as_f64()), Some(2.0));
+        let again = parse(&j).unwrap();
+        assert!(again.instrument);
+        assert_eq!(again.package.unwrap().features, ["instrument", "synthesizer"]);
+        assert!(instrument(r#","graph":{"block":"oscillator"}"#).unwrap_err().contains("no MIDI input"));
+        let e = parse(&json::parse(r#"{"name":"x","type":"synth","description":"d","parameters":[]}"#).unwrap()).unwrap_err();
+        assert!(e.contains("effect or instrument"), "{}", e);
+        assert!(!manifest("[]").unwrap().to_json().compact().contains("\"type\""), "an effect's manifest is as it was");
     }
 
     const DRIVE: &str = r#"{"id":"drive","name":"Drive","description":"How hard the signal is pushed.","unit":"dB","min":0,"max":24,"default":6}"#;

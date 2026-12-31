@@ -1,4 +1,4 @@
-//! Exports a RUSE plugin as an Audio Unit (v2 effect). macOS only.
+//! Exports a RUSE plugin as an Audio Unit (version 2, an effect or an instrument). macOS only.
 //!
 //! The plugin's crate stays free of unsafe code. A small companion crate calls [`export_au!`], which
 //! defines the factory function the component's `Info.plist` names. The `package_plugin` tool in

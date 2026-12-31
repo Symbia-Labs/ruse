@@ -3,12 +3,15 @@
 //! ```text
 //! render [--signal SPEC | --in FILE.wav] [--channels N] [--seconds S] [--rate HZ] [--block N]
 //!        [--set id=value | --set id@channel=value]... [--out FILE.wav] [--no-tail] [--describe]
-//!        [--sidechain SPEC | --sidechain-in FILE.wav]
+//!        [--sidechain SPEC | --sidechain-in FILE.wav] [--notes KEY:START:LENGTH:VELOCITY,...]
 //! ```
+//!
+//! `--notes` is what an instrument plays, with the times in seconds. Without it, an instrument plays the short
+//! performance the gates use. `--signal`, `--in` and the sidechain are for effects.
 
 use crate::measure::{self, BAND_HZ};
 use crate::render::{self, Options, Setting};
-use crate::{signal, wav};
+use crate::{notes, signal, wav};
 use ruse_core::{Plugin, Scope};
 use std::path::Path;
 
@@ -41,7 +44,7 @@ fn db_text(v: f32) -> String {
 }
 
 pub fn run<P: Plugin>(name: &str, make: &dyn Fn() -> P, args: Vec<String>) -> Result<String, String> {
-    let mut signal_spec = "noise:-18".to_string();
+    let mut signal_spec: Option<String> = None;
     let mut input_path: Option<String> = None;
     let mut channels = 2usize;
     let mut seconds = 2.0f32;
@@ -51,6 +54,7 @@ pub fn run<P: Plugin>(name: &str, make: &dyn Fn() -> P, args: Vec<String>) -> Re
     let mut out_path: Option<String> = None;
     let mut tail = true;
     let mut describe = false;
+    let mut note_spec: Option<String> = None;
     let mut key_spec: Option<String> = None;
     let mut key_path: Option<String> = None;
 
@@ -58,7 +62,8 @@ pub fn run<P: Plugin>(name: &str, make: &dyn Fn() -> P, args: Vec<String>) -> Re
     while i < args.len() {
         let flag = args[i].clone();
         match flag.as_str() {
-            "--signal" => signal_spec = next(&args, &mut i, &flag)?,
+            "--signal" => signal_spec = Some(next(&args, &mut i, &flag)?),
+            "--notes" => note_spec = Some(next(&args, &mut i, &flag)?),
             "--in" => input_path = Some(next(&args, &mut i, &flag)?),
             "--channels" => channels = number(&next(&args, &mut i, &flag)?, &flag)?,
             "--seconds" => seconds = number(&next(&args, &mut i, &flag)?, &flag)?,
@@ -95,20 +100,41 @@ pub fn run<P: Plugin>(name: &str, make: &dyn Fn() -> P, args: Vec<String>) -> Re
         return Ok(ruse_core::json::describe_params(p.params()));
     }
 
+    let mut p = make();
+    let instrument = p.is_instrument();
+    if instrument && (signal_spec.is_some() || input_path.is_some() || key_spec.is_some() || key_path.is_some()) {
+        return Err("this plugin is an instrument, which has no audio input. Give it notes instead, such as 60:0:0.5:100".to_string());
+    }
+    if !instrument && note_spec.is_some() {
+        return Err("this plugin is an effect, which plays no notes. Give it a signal or a WAV file instead".to_string());
+    }
+
     let (input, rate, label) = match &input_path {
+        None if instrument => {
+            let label = match &note_spec {
+                Some(spec) => format!("notes {}", spec),
+                None => "a short performance on keys 36 to 72".to_string(),
+            };
+            (vec![vec![0.0; (seconds * rate) as usize]; channels], rate, label)
+        }
         Some(path) => {
             let w = wav::read(Path::new(path))?;
             let label = path.clone();
             (w.channels, w.sample_rate as f32, label)
         }
         None => {
-            let sig = signal::parse(&signal_spec)?;
+            let sig = signal::parse(signal_spec.as_deref().unwrap_or("noise:-18"))?;
             let frames = (seconds * rate) as usize;
             (signal::generate(&sig, rate, frames, channels), rate, sig.describe())
         }
     };
     let n = input.len();
-    let frames_in = input[0].len();
+    let frames_in = input.first().map(|c| c.len()).ok_or("--channels must be at least 1")?;
+    let played = match &note_spec {
+        Some(spec) => notes::parse(spec, rate)?,
+        None if instrument => notes::performance(rate, frames_in),
+        None => Vec::new(),
+    };
 
     let (sidechain, key_label) = match (&key_path, &key_spec) {
         (Some(path), _) => (wav::read(Path::new(path))?.channels, path.clone()),
@@ -118,7 +144,6 @@ pub fn run<P: Plugin>(name: &str, make: &dyn Fn() -> P, args: Vec<String>) -> Re
         }
         (None, None) => (Vec::new(), "silence".to_string()),
     };
-    let mut p = make();
     let keyed = p.layout().sidechain().is_some();
     if !keyed && !sidechain.is_empty() {
         return Err("this plugin has no sidechain input. Its graph needs an envelope or a dynamics block that listens to the sidechain".to_string());
@@ -129,6 +154,7 @@ pub fn run<P: Plugin>(name: &str, make: &dyn Fn() -> P, args: Vec<String>) -> Re
         settings,
         tail,
         sidechain,
+        notes: played,
     };
     let r = render::render(&mut p, &input, &opts)?;
 
@@ -143,7 +169,8 @@ pub fn run<P: Plugin>(name: &str, make: &dyn Fn() -> P, args: Vec<String>) -> Re
     let mut o = String::new();
     o.push_str(&format!("render of {}\n", name));
     o.push_str(&format!(
-        "input: {}, {} ch, {} Hz, {:.2} s, block {}\n",
+        "{}: {}, {} ch, {} Hz, {:.2} s, block {}\n",
+        if instrument { "playing" } else { "input" },
         label,
         n,
         rate,
@@ -178,10 +205,21 @@ pub fn run<P: Plugin>(name: &str, make: &dyn Fn() -> P, args: Vec<String>) -> Re
             String::new()
         }
     ));
-    o.push_str("levels in dBFS, over the length of the input:\n");
+    o.push_str(if instrument { "levels in dBFS, over the length asked for:\n" } else { "levels in dBFS, over the length of the input:\n" });
     for (c, (i_full, o_full)) in input.iter().zip(&r.output).enumerate().take(8) {
         let i_ch = &i_full[..frames_in];
         let o_ch = &o_full[..frames_in];
+        if instrument {
+            o.push_str(&format!(
+                "  channel {}: peak {} rms {} | dc {:+.4} | non-finite {}\n",
+                c + 1,
+                db_text(measure::peak_db(o_ch)),
+                db_text(measure::rms_db(o_ch)),
+                measure::dc(o_ch),
+                measure::nonfinite(o_full)
+            ));
+            continue;
+        }
         o.push_str(&format!(
             "  channel {}: in peak {} rms {} | out peak {} rms {} | rms change {} dB | dc {:+.4} | non-finite {}\n",
             c + 1,
@@ -215,22 +253,26 @@ pub fn run<P: Plugin>(name: &str, make: &dyn Fn() -> P, args: Vec<String>) -> Re
         s.push('\n');
         s
     };
-    o.push_str(&row("in", bands_in.iter().map(|v| db_text(*v)).collect()));
+    if !instrument {
+        o.push_str(&row("in", bands_in.iter().map(|v| db_text(*v)).collect()));
+    }
     o.push_str(&row("out", bands_out.iter().map(|v| db_text(*v)).collect()));
-    o.push_str(&row(
-        "diff",
-        bands_in
-            .iter()
-            .zip(&bands_out)
-            .map(|(a, b)| {
-                if *a <= -200.0 || *b <= -200.0 {
-                    "-".to_string()
-                } else {
-                    format!("{:+.1}", b - a)
-                }
-            })
-            .collect(),
-    ));
+    if !instrument {
+        o.push_str(&row(
+            "diff",
+            bands_in
+                .iter()
+                .zip(&bands_out)
+                .map(|(a, b)| {
+                    if *a <= -200.0 || *b <= -200.0 {
+                        "-".to_string()
+                    } else {
+                        format!("{:+.1}", b - a)
+                    }
+                })
+                .collect(),
+        ));
+    }
     o.push_str(&format!("wrote {}", out_file));
     Ok(o)
 }

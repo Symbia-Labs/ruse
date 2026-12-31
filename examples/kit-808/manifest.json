@@ -1,0 +1,95 @@
+{
+  "format": 2,
+  "name": "kit-808",
+  "type": "instrument",
+  "title": "RUSE 808",
+  "description": "An 808-style drum machine: kick, snare, clap, rim, hats, toms, ride, crash and cowbell, synthesized from oscillators, noise and filters, played by MIDI on the General MIDI drum notes.",
+  "channels_min": 1,
+  "channels_max": 2,
+  "parameters": [
+    {
+      "id": "level",
+      "name": "Level",
+      "description": "Output level of the whole kit.",
+      "kind": "knob",
+      "unit": "dB",
+      "min": -24,
+      "max": 6,
+      "default": 0,
+      "curve": "linear",
+      "scope": "global",
+      "group": "Kit"
+    },
+    {
+      "id": "tune",
+      "name": "Tune",
+      "description": "Pitch of the kick, snare tone, toms, rim and cowbell, in semitones.",
+      "kind": "knob",
+      "unit": "st",
+      "min": -12,
+      "max": 12,
+      "default": 0,
+      "curve": "linear",
+      "scope": "global",
+      "group": "Kit"
+    },
+    {
+      "id": "kick_decay",
+      "name": "Kick decay",
+      "description": "How long the kick rings, as a share of its normal length.",
+      "kind": "knob",
+      "unit": "%",
+      "min": 25,
+      "max": 400,
+      "default": 100,
+      "curve": "linear",
+      "scope": "global",
+      "group": "Kick"
+    },
+    {
+      "id": "snappy",
+      "name": "Snappy",
+      "description": "Level of the snare wires against the drum's tone.",
+      "kind": "knob",
+      "unit": "%",
+      "min": 0,
+      "max": 100,
+      "default": 80,
+      "curve": "linear",
+      "scope": "global",
+      "group": "Snare"
+    },
+    {
+      "id": "hat_decay",
+      "name": "Hat decay",
+      "description": "How long the hats, ride and crash ring, as a share of their normal length.",
+      "kind": "knob",
+      "unit": "%",
+      "min": 50,
+      "max": 200,
+      "default": 100,
+      "curve": "linear",
+      "scope": "global",
+      "group": "Cymbals"
+    }
+  ],
+  "package": {
+    "vendor": "Symbia Labs",
+    "url": "https://symbia-labs.com",
+    "version": "0.0.1",
+    "id": "symbia-labs.kit-808",
+    "features": [
+      "instrument",
+      "synthesizer",
+      "drum-machine"
+    ],
+    "formats": [
+      "au",
+      "clap"
+    ],
+    "au": {
+      "subtype": "K808",
+      "manufacturer": "Symb"
+    }
+  }
+}

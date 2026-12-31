@@ -3,7 +3,7 @@ name = "ruse-au"
 version = "0.3.0"
 edition = "2021"
 license = "MIT"
-description = "Exports a RUSE plugin as an Audio Unit (v2 effect). macOS only."
+description = "Exports a RUSE plugin as an Audio Unit (version 2, an effect or an instrument). macOS only."
 
 [dependencies]
 ruse-core = { path = "../core" }

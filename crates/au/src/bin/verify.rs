@@ -1,15 +1,17 @@
 //! ruse-au-verify: loads a built `.component` the way a host does and exercises it.
 //!
 //! ```text
-//! ruse-au-verify PLUGIN.component FACTORY SUBTYPE MANUFACTURER
+//! ruse-au-verify PLUGIN.component FACTORY SUBTYPE MANUFACTURER [aufx|aumu]
 //! ```
 //!
 //! It prints one `CHECK name PASS|FAIL detail` line per check and a total, and exits with 1 if any check
-//! failed. The factory name and the two four-character codes come from the component's `Info.plist`.
+//! failed. The factory name and the four-character codes come from the component's `Info.plist`. The last one is the
+//! component's type: `aufx` for an effect, which is what it takes when the type is left out, or `aumu` for an
+//! instrument, which it plays notes on.
 
 #[cfg(target_os = "macos")]
 mod mac {
-    use ruse_au::check::{description, run, Report};
+    use ruse_au::check::{description_of, run, Report};
     use ruse_au::sys::FactoryFunction;
     use std::ffi::{c_char, c_int, c_void, CStr, CString};
     use std::path::Path;
@@ -39,13 +41,13 @@ mod mac {
 
     pub fn main() {
         let args: Vec<String> = std::env::args().collect();
-        if args.len() != 5 {
-            eprintln!("usage: ruse-au-verify PLUGIN.component FACTORY SUBTYPE MANUFACTURER");
+        if args.len() != 5 && args.len() != 6 {
+            eprintln!("usage: ruse-au-verify PLUGIN.component FACTORY SUBTYPE MANUFACTURER [aufx|aumu]");
             std::process::exit(2);
         }
         let mut report = Report::new(true);
-        let Some(desc) = description(&args[3], &args[4]) else {
-            eprintln!("subtype and manufacturer must each be four printable characters");
+        let Some(desc) = description_of(args.get(5).map_or("aufx", |t| t.as_str()), &args[3], &args[4]) else {
+            eprintln!("subtype and manufacturer must each be four printable characters, and the type aufx or aumu");
             std::process::exit(2);
         };
         unsafe {

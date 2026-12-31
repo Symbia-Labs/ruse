@@ -5,6 +5,7 @@
 
 use crate::alloc;
 use crate::measure;
+use crate::notes::{self, NoteEvent};
 use crate::render::{self, Options, Setting};
 use crate::signal::{self, Signal};
 use ruse_core::{Kind, ParamInfo, Plugin, ProcessContext};
@@ -99,11 +100,53 @@ fn test_counts(accepted: &[usize]) -> Vec<usize> {
     v
 }
 
+/// One thing a gate plays: audio for an effect, notes for an instrument. An instrument's `input` is silence that
+/// only sets the length and the channel count.
+struct Stimulus {
+    label: String,
+    input: Vec<Vec<f32>>,
+    notes: Vec<NoteEvent>,
+}
+
+/// What a gate plays into a plugin: the signals for an effect, and each pattern of notes for an instrument.
+fn stimuli(p: &dyn Plugin, frames: usize, n: usize, signals: &[Signal], patterns: Vec<(&str, Vec<NoteEvent>)>) -> Vec<Stimulus> {
+    if p.is_instrument() {
+        patterns
+            .into_iter()
+            .map(|(label, notes)| Stimulus {
+                label: label.to_string(),
+                input: vec![vec![0.0; frames]; n],
+                notes,
+            })
+            .collect()
+    } else {
+        signals
+            .iter()
+            .map(|sig| Stimulus {
+                label: format!("input {}", sig.describe()),
+                input: signal::generate(sig, RATE, frames, n),
+                notes: Vec::new(),
+            })
+            .collect()
+    }
+}
+
 fn layout_gate(p: &dyn Plugin, accepted: &[usize]) -> Gate {
+    let inputs = p.layout().inputs.len();
+    if p.is_instrument() && inputs > 0 {
+        return fail("layout", "is_instrument is true, and the layout has an audio input. An instrument declares output buses only");
+    }
+    if !p.is_instrument() && inputs == 0 {
+        return fail("layout", "the layout has no audio input, and is_instrument is false. An effect needs an input, and an instrument says it is one");
+    }
     if accepted.is_empty() {
         return fail(
             "layout",
-            "none of 1, 2, 6, 8, 24 or 64 channels is accepted when the input and output counts match",
+            if p.is_instrument() {
+                "none of 1, 2, 6, 8, 24 or 64 output channels is accepted"
+            } else {
+                "none of 1, 2, 6, 8, 24 or 64 channels is accepted when the input and output counts match"
+            },
         );
     }
     let list: Vec<String> = accepted.iter().map(|n| n.to_string()).collect();
@@ -111,6 +154,9 @@ fn layout_gate(p: &dyn Plugin, accepted: &[usize]) -> Gate {
         Some(b) => format!(", with a sidechain input called {}", b.name),
         None => String::new(),
     };
+    if p.is_instrument() {
+        return pass("layout", format!("an instrument that plays on {} channels, with no audio input", list.join(", ")));
+    }
     pass("layout", format!("accepts {} channels{}", list.join(", "), key))
 }
 
@@ -261,26 +307,34 @@ fn finite_gate<P: Plugin>(make: &impl Fn() -> P, counts: &[usize], gain_channels
     let mut loudest = f32::MIN;
     let mut renders = 0usize;
     for &n in counts {
+        let frames = RATE as usize / 4;
+        let patterns = vec![
+            ("no notes", Vec::new()),
+            ("a ten-key chord", notes::chord(frames / 2, 127)),
+            ("every key in turn", notes::every_key(frames, 127)),
+            ("all 128 keys at once", notes::all_keys(frames)),
+            ("a short performance", notes::performance(RATE, frames)),
+        ];
+        let played = stimuli(&probe, frames, n, &signals, patterns);
         for (label, settings) in &cases {
-            for (sig, &key) in signals.iter().flat_map(|s| key_levels(&probe).iter().map(move |k| (s, k))) {
-                let frames = RATE as usize / 4;
-                let input = signal::generate(sig, RATE, frames, n);
+            for (stim, &key) in played.iter().flat_map(|s| key_levels(&probe).iter().map(move |k| (s, k))) {
                 let mut p = make();
                 // Anything that runs away does so while the input plays, so the tail is left out.
                 let opts = Options {
                     settings: settings.clone(),
                     tail: false,
                     sidechain: key.map(|db| key_noise(db, frames)).unwrap_or_default(),
+                    notes: stim.notes.clone(),
                     ..Options::default()
                 };
                 let label = format!("{}{}", label, key_label(&probe, key));
-                let rendered = match catch_unwind(AssertUnwindSafe(|| render::render(&mut p, &input, &opts))) {
+                let rendered = match catch_unwind(AssertUnwindSafe(|| render::render(&mut p, &stim.input, &opts))) {
                     Ok(Ok(r)) => r,
                     Ok(Err(e)) => return fail(NAME, format!("{} channels, {}: {}", n, label, e)),
                     Err(_) => {
                         return fail(
                             NAME,
-                            format!("process panicked with {} channels, {}, {}", n, label, sig.describe()),
+                            format!("process panicked with {} channels, {}, {}", n, label, stim.label),
                         )
                     }
                 };
@@ -290,12 +344,12 @@ fn finite_gate<P: Plugin>(make: &impl Fn() -> P, counts: &[usize], gain_channels
                         return fail(
                             NAME,
                             format!(
-                                "{} non-finite samples on channel {} with {} channels, {}, input {}",
+                                "{} non-finite samples on channel {} with {} channels, {}, {}",
                                 bad,
                                 c + 1,
                                 n,
                                 label,
-                                sig.describe()
+                                stim.label
                             ),
                         );
                     }
@@ -304,12 +358,12 @@ fn finite_gate<P: Plugin>(make: &impl Fn() -> P, counts: &[usize], gain_channels
                         return fail(
                             NAME,
                             format!(
-                                "output reaches {:.0} dBFS on channel {} with {} channels, {}, input {}",
+                                "output reaches {:.0} dBFS on channel {} with {} channels, {}, {}",
                                 peak,
                                 c + 1,
                                 n,
                                 label,
-                                sig.describe()
+                                stim.label
                             ),
                         );
                     }
@@ -320,6 +374,7 @@ fn finite_gate<P: Plugin>(make: &impl Fn() -> P, counts: &[usize], gain_channels
         }
     }
     // Then the gain check: quieter signals, long enough for feedback to build, at combinations of settings.
+    // An instrument has no input to be louder than, so it plays loud notes and is held to the same output level.
     let limit = PROBE_DB + MAX_GAIN_DB;
     let gain_signals = [
         Signal::Noise { db: PROBE_DB },
@@ -327,25 +382,30 @@ fn finite_gate<P: Plugin>(make: &impl Fn() -> P, counts: &[usize], gain_channels
     ];
     let mut most_gain = f32::MIN;
     let mut settings_tried = 0usize;
+    let frames = RATE as usize * 2;
+    let patterns = vec![
+        ("a ten-key chord", notes::chord(frames / 2, 127)),
+        ("a short performance", notes::performance(RATE, frames)),
+    ];
+    let played = stimuli(&probe, frames, gain_channels, &gain_signals, patterns);
     for (label, settings) in gain_cases(&probe) {
-        for (sig, &key) in gain_signals.iter().flat_map(|s| key_levels(&probe).iter().map(move |k| (s, k))) {
-            let frames = RATE as usize * 2;
-            let input = signal::generate(sig, RATE, frames, gain_channels);
+        for (stim, &key) in played.iter().flat_map(|s| key_levels(&probe).iter().map(move |k| (s, k))) {
             let mut p = make();
             let opts = Options {
                 settings: settings.clone(),
                 tail: false,
                 sidechain: key.map(|db| key_noise(db, frames)).unwrap_or_default(),
+                notes: stim.notes.clone(),
                 ..Options::default()
             };
             let label = format!("{}{}", label, key_label(&probe, key));
-            let rendered = match catch_unwind(AssertUnwindSafe(|| render::render(&mut p, &input, &opts))) {
+            let rendered = match catch_unwind(AssertUnwindSafe(|| render::render(&mut p, &stim.input, &opts))) {
                 Ok(Ok(r)) => r,
                 Ok(Err(e)) => return fail(NAME, format!("{} channels, {}: {}", gain_channels, label, e)),
                 Err(_) => {
                     return fail(
                         NAME,
-                        format!("process panicked with {} channels, {}, {}", gain_channels, label, sig.describe()),
+                        format!("process panicked with {} channels, {}, {}", gain_channels, label, stim.label),
                     )
                 }
             };
@@ -355,25 +415,38 @@ fn finite_gate<P: Plugin>(make: &impl Fn() -> P, counts: &[usize], gain_channels
                     return fail(
                         NAME,
                         format!(
-                            "{} non-finite samples on channel {} with {}, input {}",
+                            "{} non-finite samples on channel {} with {}, {}",
                             bad,
                             c + 1,
                             label,
-                            sig.describe()
+                            stim.label
                         ),
                     );
                 }
                 let peak = measure::peak_db(ch);
+                if peak > limit && probe.is_instrument() {
+                    return fail(
+                        NAME,
+                        format!(
+                            "output reaches {:+.0} dBFS on channel {}, with {}, playing {}. No setting may take an instrument above {:+.0} dBFS",
+                            peak,
+                            c + 1,
+                            label,
+                            stim.label,
+                            limit
+                        ),
+                    );
+                }
                 if peak > limit {
                     return fail(
                         NAME,
                         format!(
-                            "output reaches {:+.0} dBFS on channel {}, {:.0} dB louder than its input, with {}, input {}. No setting may add more than {:.0} dB",
+                            "output reaches {:+.0} dBFS on channel {}, {:.0} dB louder than its input, with {}, {}. No setting may add more than {:.0} dB",
                             peak,
                             c + 1,
                             peak - PROBE_DB,
                             label,
-                            sig.describe(),
+                            stim.label,
                             MAX_GAIN_DB
                         ),
                     );
@@ -382,6 +455,19 @@ fn finite_gate<P: Plugin>(make: &impl Fn() -> P, counts: &[usize], gain_channels
             }
         }
         settings_tried += 1;
+    }
+    if probe.is_instrument() {
+        return pass(
+            NAME,
+            format!(
+                "{} renders stayed finite with every parameter at its minimum and maximum, loudest output {:.1} dBFS. Across {} combinations of settings the loudest was {:+.1} dBFS, within {:+.0} dBFS",
+                renders,
+                loudest,
+                settings_tried,
+                most_gain + PROBE_DB,
+                limit
+            ),
+        );
     }
     pass(
         NAME,
@@ -401,8 +487,10 @@ fn alloc_gate<P: Plugin>(make: &impl Fn() -> P, counts: &[usize]) -> Gate {
         );
     }
     let mut blocks = 0usize;
+    let mut played_notes = false;
     for &n in counts {
         let mut p = make();
+        played_notes = p.is_instrument();
         if let Err(e) = render::configure(&mut p, n, &Options::default()) {
             return fail(NAME, e);
         }
@@ -413,6 +501,14 @@ fn alloc_gate<P: Plugin>(make: &impl Fn() -> P, counts: &[usize]) -> Gate {
             &key_noise(-12.0, 512),
             512,
         );
+        // More keys than there are voices, then a performance, so voices are started, stolen and released.
+        let mut played = Vec::new();
+        if p.is_instrument() {
+            played.extend(notes::all_keys(5 * 512));
+            played.extend(notes::performance(RATE, 60 * 512));
+            played.sort_by_key(|e| e.frame);
+        }
+        let mut next = 0usize;
         let mut total = 0usize;
         for b in 0..60usize {
             if b % 10 == 5 {
@@ -431,6 +527,7 @@ fn alloc_gate<P: Plugin>(make: &impl Fn() -> P, counts: &[usize]) -> Gate {
             // Built before counting: the slices themselves are the host's, not the plugin's.
             let keys: Vec<&[f32]> = key.iter().map(|c| &c[..]).collect();
             let before = alloc::count();
+            render::send_notes(&mut p, &played, &mut next, b * 512, 512);
             if key.is_empty() {
                 p.process(&mut chans, &ctx);
             } else {
@@ -451,19 +548,28 @@ fn alloc_gate<P: Plugin>(make: &impl Fn() -> P, counts: &[usize]) -> Gate {
     }
     pass(
         NAME,
-        format!("process made no allocations over {} blocks, with parameters changing between them", blocks),
+        format!("process made no allocations over {} blocks, with parameters changing between them{}", blocks, if played_notes { " and notes playing" } else { "" }),
     )
 }
 
 fn render_default<P: Plugin>(make: &impl Fn() -> P, n: usize, block: usize) -> Result<Vec<Vec<f32>>, String> {
-    let input = signal::generate(&Signal::Noise { db: -12.0 }, RATE, RATE as usize / 2, n);
+    let frames = RATE as usize / 2;
     let mut p = make();
+    let stim = stimuli(
+        &p,
+        frames,
+        n,
+        &[Signal::Noise { db: -12.0 }],
+        vec![("a short performance", notes::performance(RATE, frames))],
+    )
+    .swap_remove(0);
     let opts = Options {
         block,
-        sidechain: key_noise(-12.0, RATE as usize / 2),
+        sidechain: key_noise(-12.0, frames),
+        notes: stim.notes,
         ..Options::default()
     };
-    catch_unwind(AssertUnwindSafe(|| render::render(&mut p, &input, &opts)))
+    catch_unwind(AssertUnwindSafe(|| render::render(&mut p, &stim.input, &opts)))
         .map_err(|_| "process panicked".to_string())?
         .map(|r| r.output)
 }
@@ -556,15 +662,19 @@ fn subnormal_gate<P: Plugin>(make: &impl Fn() -> P, counts: &[usize]) -> Gate {
     let quiet = RATE as usize * 3 / 2;
     for &n in counts {
         for (label, settings) in &cases {
-            let mut input = signal::generate(&Signal::Noise { db: -6.0 }, RATE, RATE as usize / 2, n);
+            let burst = RATE as usize / 2;
+            let mut p = make();
+            // The chord is only released, not silenced, so each voice decays by itself.
+            let Stimulus { mut input, notes, .. } =
+                stimuli(&p, burst, n, &[Signal::Noise { db: -6.0 }], vec![("a ten-key chord", notes::chord(burst, 100))]).swap_remove(0);
             for ch in input.iter_mut() {
                 ch.extend(std::iter::repeat_n(0.0, quiet));
             }
-            let mut p = make();
             // A sidechain gets the same burst and silence as the input.
             let opts = Options {
                 settings: settings.clone(),
                 sidechain: vec![input[0].clone()],
+                notes,
                 ..Options::default()
             };
             let rendered = match catch_unwind(AssertUnwindSafe(|| render::render(&mut p, &input, &opts))) {
@@ -581,17 +691,96 @@ fn subnormal_gate<P: Plugin>(make: &impl Fn() -> P, counts: &[usize]) -> Gate {
                 return fail(
                     NAME,
                     format!(
-                        "{} subnormal samples in the output after the input went silent, with {} channels and {}",
-                        bad, n, label
+                        "{} subnormal samples in the output after the {}, with {} channels and {}",
+                        bad,
+                        if p.is_instrument() { "keys were released" } else { "input went silent" },
+                        n,
+                        label
                     ),
                 );
             }
         }
     }
+    if probe.is_instrument() {
+        return pass(NAME, "no subnormal samples in the output while released notes decay");
+    }
     pass(NAME, "no subnormal samples in the output while a burst of noise decays")
 }
 
-/// Runs every gate. `make` builds a fresh instance each time it is called.
+/// An instrument has to sound when it is played, stay silent until then, and stop when the host tells it to. A
+/// host that stops, or loses a note-off, releases every key and sends All Notes Off and All Sound Off, and an
+/// instrument that rings on after that drones until someone removes it.
+fn notes_gate<P: Plugin>(make: &impl Fn() -> P, counts: &[usize]) -> Gate {
+    const NAME: &str = "plays_notes";
+    // Not a multiple of the block size, so the first note falls inside a block.
+    const FIRST: usize = 1000;
+    const BLOCK: usize = 128;
+    let rate = RATE as usize;
+    let together = rate / 10;
+    let turn = 128 * rate / 20;
+    let stop = FIRST + together + turn;
+    let total = stop + STOPS_WITHIN_S * rate;
+    let mut played: Vec<NoteEvent> = Vec::new();
+    let moved = |events: Vec<NoteEvent>, by: usize| events.into_iter().map(move |e| NoteEvent { frame: e.frame + by, ..e });
+    played.extend(moved(notes::all_keys(together), FIRST));
+    played.extend(moved(notes::every_key(turn, 100), FIRST + together));
+    played.retain(|e| e.frame < stop);
+    played.extend(notes::release(stop));
+    played.sort_by_key(|e| e.frame);
+    let mut loudest = f32::MIN;
+    for &n in counts {
+        let mut p = make();
+        let opts = Options {
+            block: BLOCK,
+            tail: false,
+            notes: played.clone(),
+            ..Options::default()
+        };
+        let out = match catch_unwind(AssertUnwindSafe(|| render::render(&mut p, &vec![vec![0.0; total]; n], &opts))) {
+            Ok(Ok(r)) => r.output,
+            Ok(Err(e)) => return fail(NAME, format!("{} channels: {}", n, e)),
+            Err(_) => return fail(NAME, format!("process panicked while playing every key with {} channels", n)),
+        };
+        let peak = |from: usize, to: usize| out.iter().map(|ch| measure::peak_db(&ch[from..to])).fold(f32::MIN, f32::max);
+        let early = FIRST - FIRST % BLOCK;
+        if peak(0, early) > QUIET_DB {
+            return fail(NAME, format!("it sounds before any note, at {:.0} dBFS with {} channels", peak(0, early), n));
+        }
+        if peak(early, FIRST) > QUIET_DB {
+            return fail(
+                NAME,
+                format!("a note {} frames into a block sounds before its offset, with {} channels. midi gives the frame each message belongs to", FIRST - early, n),
+            );
+        }
+        let sounding = peak(FIRST, stop);
+        if sounding <= QUIET_DB {
+            return fail(NAME, format!("no key from 0 to 127 makes a sound above {:.0} dBFS at the default settings, with {} channels", QUIET_DB, n));
+        }
+        let after = peak(total - rate / 10, total);
+        if after > QUIET_DB {
+            return fail(
+                NAME,
+                format!(
+                    "it still sounds at {:.0} dBFS {} s after every key was released and All Notes Off and All Sound Off were sent, with {} channels",
+                    after, STOPS_WITHIN_S, n
+                ),
+            );
+        }
+        loudest = loudest.max(sounding);
+    }
+    pass(
+        NAME,
+        format!("silent until the first note, sounds when played (peak {:.1} dBFS), and stops within {} s of All Sound Off", loudest, STOPS_WITHIN_S),
+    )
+}
+
+/// The level under which `plays_notes` calls an instrument silent.
+const QUIET_DB: f32 = -60.0;
+
+/// How long an instrument may ring after every key is released and All Sound Off is sent.
+const STOPS_WITHIN_S: usize = 10;
+
+/// Runs every gate: seven for an effect, and `plays_notes` as well for an instrument. `make` builds a fresh instance each time it is called.
 pub fn run_all<P: Plugin>(make: impl Fn() -> P) -> Vec<Gate> {
     let first = match catch_unwind(AssertUnwindSafe(&make)) {
         Ok(p) => p,
@@ -616,5 +805,8 @@ pub fn run_all<P: Plugin>(make: impl Fn() -> P) -> Vec<Gate> {
     gates.push(repeatable_gate(&make, &counts));
     gates.push(block_gate(&make, &counts));
     gates.push(subnormal_gate(&make, &counts));
+    if first.is_instrument() {
+        gates.push(notes_gate(&make, &counts));
+    }
     gates
 }

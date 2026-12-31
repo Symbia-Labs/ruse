@@ -29,10 +29,14 @@ fn struct_sizes_match_the_header() {
         AudioBuffer => 32,
         EventHeader => 16,
         EventParamValue => 56,
+        EventNote => 40,
+        EventMidi => 24,
         EventTransport => 104,
         InputEvents => 24,
         OutputEvents => 16,
         AudioPortInfo => 288,
+        NotePortInfo => 268,
+        PluginNotePorts => 16,
         AudioPortConfigurationRequest => 32,
         PluginAudioPorts => 16,
         PluginConfigurableAudioPorts => 16,
@@ -80,6 +84,13 @@ fn field_offsets_match_the_header() {
         EventParamValue, note_id => 32,
         EventParamValue, channel => 38,
         EventParamValue, value => 48,
+        EventNote, note_id => 16,
+        EventNote, port_index => 20,
+        EventNote, channel => 22,
+        EventNote, key => 24,
+        EventNote, velocity => 32,
+        EventMidi, port_index => 16,
+        EventMidi, data => 18,
         EventTransport, flags => 16,
         EventTransport, song_pos_seconds => 32,
         EventTransport, tempo => 40,
@@ -91,6 +102,10 @@ fn field_offsets_match_the_header() {
         AudioPortInfo, flags => 260,
         AudioPortInfo, port_type => 272,
         AudioPortInfo, in_place_pair => 280,
+        NotePortInfo, supported_dialects => 4,
+        NotePortInfo, preferred_dialect => 8,
+        NotePortInfo, name => 12,
+        PluginNotePorts, get => 8,
         AudioPortConfigurationRequest, channel_count => 8,
         AudioPortConfigurationRequest, port_type => 16,
         ParamInfo, cookie => 8,
@@ -108,6 +123,9 @@ fn field_offsets_match_the_header() {
 fn constants_match_the_header() {
     assert_eq!(CLAP_VERSION, Version { major: 1, minor: 2, revision: 10 });
     assert_eq!(EVENT_PARAM_VALUE, 5);
+    assert_eq!([EVENT_NOTE_ON, EVENT_NOTE_OFF, EVENT_NOTE_CHOKE, EVENT_MIDI], [0, 1, 2, 10]);
+    assert_eq!([NOTE_DIALECT_CLAP, NOTE_DIALECT_MIDI], [1, 2]);
+    assert_eq!(EXT_NOTE_PORTS, b"clap.note-ports\0");
     assert_eq!(TRANSPORT_HAS_TEMPO | TRANSPORT_HAS_SECONDS_TIMELINE | TRANSPORT_IS_PLAYING, 0b10101);
     assert_eq!(SECTIME_FACTOR, 2147483648.0);
     assert_eq!(PARAM_IS_ENUM, 65536);
