@@ -13,8 +13,10 @@
 #![cfg(target_os = "macos")]
 
 pub mod check;
+pub mod chooser;
 pub mod host;
 mod host_ui;
+mod objc;
 pub mod sys;
 pub mod wrapper;
 
@@ -28,6 +30,17 @@ macro_rules! export_au {
             desc: *const $crate::sys::AudioComponentDescription,
         ) -> *mut $crate::sys::PlugInInterface {
             $crate::wrapper::create_named::<$plugin>(desc, env!("CARGO_PKG_NAME"))
+        }
+    };
+    // For a plugin that runs another effect: a window where a person chooses it.
+    (plugin: $plugin:ty, factory: $factory:ident, window: chooser $(,)?) => {
+        $crate::chooser_class!(concat!("RuseChooser_", env!("CARGO_CRATE_NAME"), "\0"));
+
+        #[no_mangle]
+        pub unsafe extern "C" fn $factory(
+            desc: *const $crate::sys::AudioComponentDescription,
+        ) -> *mut $crate::sys::PlugInInterface {
+            $crate::wrapper::create_with_window::<$plugin>(desc, env!("CARGO_PKG_NAME"), Some(&RUSE_CHOOSER_CLASS))
         }
     };
 }

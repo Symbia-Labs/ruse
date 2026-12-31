@@ -82,6 +82,11 @@ host keeps with the project beside the parameter values (`ruse_core::state::save
 inside it. Put it in a host's insert, load an effect into it, and an agent reaches every
 parameter of that effect by name, in a host such as Resolve that gives no other way in.
 
+You can choose the effect yourself too. Open Plugin Host's window in the host, search for an
+effect by name or maker, and press Return or Load. The effect's own window opens beside it. The
+same window opens that window again, bypasses the effect, swaps it or removes it, and shows what
+an agent loaded.
+
 | op | request | reply |
 |---|---|---|
 | `units` | `{"op":"units","match":"eq"}` | installed effects, with their codes |
@@ -92,7 +97,11 @@ parameter of that effect by name, in a host such as Resolve that gives no other 
 | `inner_set` | `{"op":"inner_set","param":"Gain 1","value":-3}` | the value read back, and `confirmed` |
 | `show` | `{"op":"show"}` | opens the effect's own window, in a window of its own beside the host |
 | `hide` | `{"op":"hide"}` | closes it |
+| `bypass` | `{"op":"bypass","on":true}` | passes the audio around the effect |
+| `chooser` | `{"op":"chooser"}` | the loaded effect and whether it is bypassed, for the window |
 | `unload` | `{"op":"unload"}` | |
+
+While an effect loads, `load`, `unload`, `show` and `hide` are refused. Try again in a moment.
 
 A parameter is named by its id, its exact name, or the one name that contains the text. A
 value is a number, a choice's name, or true and false. The `live_host` tool sends these.

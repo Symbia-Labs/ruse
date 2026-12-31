@@ -11,6 +11,7 @@
 //! as one Audio Unit parameter for each channel. Parameter changes from the host land at the start of
 //! the next render, so automation is not yet sample-accurate.
 
+use crate::chooser;
 use crate::sys::*;
 use ruse_core::denormals::FlushToZero;
 use ruse_core::remote::{Identity, Remote};
@@ -143,6 +144,8 @@ struct Instance {
     params: ParamSet,
     // State and live-control requests beyond the parameters, if the plugin has them.
     ext: Option<Arc<dyn Extension>>,
+    // Set when the plugin runs an effect a person can choose: finds this instance for its window.
+    chooser: Option<chooser::Token>,
     // The instance's address for the extension's state_changed function, cleared at close.
     link: Arc<Mutex<usize>>,
     min_channels: u32,
@@ -202,6 +205,21 @@ pub unsafe fn create<P: RusePlugin + Default + 'static>(desc: *const AudioCompon
 /// # Safety
 /// `desc` must be null or point to a valid description.
 pub unsafe fn create_named<P: RusePlugin + Default + 'static>(desc: *const AudioComponentDescription, name: &str) -> *mut PlugInInterface {
+    create_with_window::<P>(desc, name, None)
+}
+
+/// As `create_named`, for a plugin that runs another effect: `window` is the class `export_au!`
+/// defines with `window: chooser`, and it gives the host a window for choosing the effect. The
+/// window works through the plugin's extension, which answers `units`, `chooser`, `load`,
+/// `unload`, `show` and `bypass` as Plugin Host does.
+///
+/// # Safety
+/// `desc` must be null or point to a valid description.
+pub unsafe fn create_with_window<P: RusePlugin + Default + 'static>(
+    desc: *const AudioComponentDescription,
+    name: &str,
+    window: Option<&'static chooser::ObjcClass>,
+) -> *mut PlugInInterface {
     if desc.is_null() {
         return null_mut();
     }
@@ -219,6 +237,7 @@ pub unsafe fn create_named<P: RusePlugin + Default + 'static>(desc: *const Audio
     let unit = Arc::new(AtomicPtr::new(null_mut()));
     let ext = inner.extension();
     let remote = Remote::start_full(params.clone(), Identity { plugin, format: "au" }, Some(host_notifier(unit.clone(), params.clone())), ext.clone());
+    let chooser = window.zip(ext.as_ref()).and_then(|(class, e)| chooser::Token::new(class, e));
     let w = Box::new(Instance {
         iface: PlugInInterface {
             open: au_open,
@@ -234,6 +253,7 @@ pub unsafe fn create_named<P: RusePlugin + Default + 'static>(desc: *const Audio
         slices: UnsafeCell::new(Vec::with_capacity(MAX_CHANNELS)),
         params,
         ext,
+        chooser,
         link: Arc::new(Mutex::new(0)),
         min_channels: min,
         max_channels: max,
@@ -687,6 +707,9 @@ fn property_info(w: &Instance, id: u32, scope: u32, element: u32) -> Result<(u32
             check_global(scope, element).map(|_| (size_of::<AudioUnitParameterValueFromString>() as u32, false))
         }
         PROP_PARAMETER_ID_NAME => check_global(scope, element).map(|_| (size_of::<AudioUnitParameterNameInfo>() as u32, false)),
+        // A bundle URL and one class name.
+        PROP_COCOA_UI if w.chooser.is_some() => check_global(scope, element).map(|_| (2 * size_of::<CFTypeRef>() as u32, false)),
+        chooser::PROP_TOKEN if w.chooser.is_some() => check_global(scope, element).map(|_| (size_of::<u64>() as u32, false)),
         _ => Err(ERR_INVALID_PROPERTY),
     }
 }
@@ -1031,6 +1054,11 @@ unsafe fn write_property(w: &Instance, id: u32, scope: u32, element: u32, out: *
             }
             s.out_name = cf_string(&name);
         }
+        PROP_COCOA_UI => match w.chooser.as_ref().and_then(|t| t.view_info()) {
+            Some(info) => put(out, info),
+            None => return ERR_INVALID_PROPERTY,
+        },
+        chooser::PROP_TOKEN => put(out, w.chooser.as_ref().map_or(0, |t| t.token)),
         _ => return ERR_INVALID_PROPERTY,
     }
     NO_ERR

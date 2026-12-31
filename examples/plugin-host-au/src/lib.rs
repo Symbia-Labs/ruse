@@ -14,10 +14,16 @@
 //! | `unload` | `{"op":"unload"}` | |
 //! | `show` | `{"op":"show"}` | opens the effect's own window beside the host |
 //! | `hide` | `{"op":"hide"}` | closes it |
+//! | `chooser` | `{"op":"chooser"}` | the loaded effect and whether it is bypassed, for the window |
+//! | `bypass` | `{"op":"bypass","on":true}` | passes the audio around the effect |
 //! | `loaded` | `{"op":"loaded"}` | the loaded effect, or null |
 //! | `params` | `{"op":"params"}` | each parameter with its value |
 //! | `inner_get` | `{"op":"inner_get","param":"Gain 1"}` | the value |
 //! | `inner_set` | `{"op":"inner_set","param":"Gain 1","value":-3}` | the value read back |
+//!
+//! A person uses the window the host opens for Plugin Host: a searchable list of the installed
+//! effects, and buttons to load one, open its window, bypass it and remove it. The window sends
+//! the same requests (`ruse_au`'s chooser).
 //!
 //! Audio Units exist on macOS only, so the crate is empty elsewhere.
 #![cfg(target_os = "macos")]
@@ -25,6 +31,7 @@
 use ruse_au::host::{self, Hosted, ParamDesc, Slot, UnitInfo};
 use ruse_core::value::Json;
 use ruse_core::{BusInfo, Channels, Extension, Layout, ParamInfo, ParamSet, Plugin, ProcessContext, Setup};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 const LAYOUT: Layout = Layout {
@@ -70,6 +77,7 @@ impl Default for PluginHost {
             loaded: Mutex::new(None),
             params: params.clone(),
             changed: Mutex::new(None),
+            loading: AtomicBool::new(false),
         });
         let watched = Arc::downgrade(&control);
         let _ = std::thread::Builder::new().name("plugin-host state".into()).spawn(move || watch(watched));
@@ -168,6 +176,18 @@ struct Control {
     loaded: Mutex<Option<UnitInfo>>,
     params: ParamSet,
     changed: Mutex<Option<Box<dyn Fn() + Send + Sync>>>,
+    // Set while an effect loads. The window and live control are on different threads, and an
+    // effect may need the main thread to load, so a second request is refused, not left waiting.
+    loading: AtomicBool,
+}
+
+/// Clears `loading` however the load ends.
+struct Loading<'a>(&'a AtomicBool);
+
+impl Drop for Loading<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::SeqCst);
+    }
 }
 
 const STATE_MAGIC: &[u8; 4] = b"RHST";
@@ -188,6 +208,13 @@ impl Control {
             *l = Some(info);
         }
         restored
+    }
+
+    fn start_loading(&self) -> Result<Loading<'_>, String> {
+        if self.loading.swap(true, Ordering::SeqCst) {
+            return Err("an effect is still loading; try again in a moment".into());
+        }
+        Ok(Loading(&self.loading))
     }
 
     fn slot_number(&self) -> u32 {
@@ -249,6 +276,7 @@ impl Control {
                 let filter = req.get("match").and_then(Json::as_str).unwrap_or("").to_lowercase();
                 let units = host::effects()
                     .into_iter()
+                    .filter(|u| u.codes() != OWN_CODES)
                     .filter(|u| filter.is_empty() || u.name.to_lowercase().contains(&filter))
                     .map(|u| unit_json(&u))
                     .collect();
@@ -257,18 +285,28 @@ impl Control {
             "load" => {
                 let query = req.get("unit").and_then(Json::as_str).ok_or("load needs unit: a name or codes such as 'aufx nbeq appl'")?;
                 let info = host::find(query)?;
+                let _loading = self.start_loading()?;
                 self.load(&info, None)?;
                 log(&format!("load {} ({})", info.name, info.codes()));
                 self.changed_from_outside();
                 Ok(Json::obj(vec![("loaded", self.loaded_json()), ("params", self.params_json())]))
             }
             "unload" => {
+                let _loading = self.start_loading()?;
                 self.slot.install(None)?;
                 if let Ok(mut l) = self.loaded.lock() {
                     *l = None;
                 }
                 self.changed_from_outside();
                 Ok(Json::obj(vec![("loaded", Json::Null)]))
+            }
+            // Never waits on the effect, so the window can ask often.
+            "chooser" => Ok(Json::obj(vec![("loaded", self.loaded_json()), ("bypass", Json::Bool(self.params.at(0).get() >= 0.5))])),
+            "bypass" => {
+                let on = req.get("on").and_then(Json::as_bool).ok_or("bypass needs on: true or false")?;
+                self.params.at(0).set(on as u8 as f32);
+                self.tell_host();
+                Ok(Json::obj(vec![("bypass", Json::Bool(on))]))
             }
             "loaded" => Ok(Json::obj(vec![
                 ("loaded", self.loaded_json()),
@@ -277,10 +315,12 @@ impl Control {
                 ("tail_samples", Json::Num(self.slot.tail_samples() as f64)),
             ])),
             "show" => {
+                let _loading = self.start_loading()?;
                 self.slot.with(|h| h.show_window()).ok_or("nothing is loaded")?;
                 Ok(Json::obj(vec![("loaded", self.loaded_json()), ("window", Json::str("opening"))]))
             }
             "hide" => {
+                let _loading = self.start_loading()?;
                 self.slot.with(|h| h.hide_window()).ok_or("nothing is loaded")?;
                 Ok(Json::obj(vec![("window", Json::str("closing"))]))
             }
@@ -502,6 +542,7 @@ fn log(line: &str) {
 ruse_au::export_au! {
     plugin: PluginHost,
     factory: PluginHostFactory,
+    window: chooser,
 }
 
 #[cfg(test)]
@@ -521,6 +562,38 @@ mod tests {
         let (codes, name, state) = parse_state(&b).unwrap();
         assert_eq!((codes.as_str(), name.as_str(), state), ("aufx nbeq appl", "Apple: AUNBandEQ", &b"abc"[..]));
         assert!(parse_state(&b[..b.len() - 1]).is_none());
+    }
+
+    /// What the window asks: the list without Plugin Host itself, what is loaded, and bypass. And a
+    /// request that would reach the effect is refused while another load runs, never left waiting.
+    #[test]
+    fn answers_the_window() {
+        let a = PluginHost::default();
+        let ext = a.extension().unwrap();
+        let ask = |text: &str| {
+            let req = ruse_core::value::parse(text).unwrap();
+            let op = req.get("op").and_then(Json::as_str).unwrap().to_string();
+            ext.handle(&op, &req).unwrap()
+        };
+        let units = ask(r#"{"op":"units"}"#);
+        let units = units.get("units").and_then(Json::as_array).unwrap();
+        assert!(!units.is_empty());
+        assert!(units.iter().all(|u| u.get("codes").and_then(Json::as_str) != Some(OWN_CODES)));
+
+        let now = ask(r#"{"op":"chooser"}"#);
+        assert_eq!((now.get("loaded"), now.get("bypass")), (Some(&Json::Null), Some(&Json::Bool(false))));
+        ask(r#"{"op":"bypass","on":true}"#);
+        assert_eq!(a.params().at(0).get(), 1.0);
+        assert_eq!(ask(r#"{"op":"chooser"}"#).get("bypass"), Some(&Json::Bool(true)));
+
+        let loading = a.control.start_loading().unwrap();
+        for op in [r#"{"op":"load","unit":"aufx nbeq appl"}"#, r#"{"op":"unload"}"#, r#"{"op":"show"}"#, r#"{"op":"hide"}"#] {
+            assert_eq!(ask(op).get("ok"), Some(&Json::Bool(false)), "{op}");
+        }
+        assert_eq!(ask(r#"{"op":"chooser"}"#).get("ok"), Some(&Json::Bool(true)));
+        drop(loading);
+        assert_eq!(ask(r#"{"op":"unload"}"#).get("ok"), Some(&Json::Bool(true)));
+        let _ = std::fs::remove_file(state_file(a.control.slot_number()));
     }
 
     /// Loads Apple's AUNBandEQ, runs audio through it, sets a band by name and brings its state
