@@ -274,3 +274,16 @@ Ask your agent:
 
 - Render a line with two overlapping notes and an accent, and compare Slide at 30 and 200 ms.
 - Add a sub oscillator an octave down, with its own level.
+
+## RUSE Mini
+
+A one-voice synthesizer in the style of the small three-oscillator instruments of the 1970s. Three oscillators, noise and the synthesizer's own output are mixed into a transistor ladder filter and an amplifier, each with an envelope. A note that overlaps the last one glides to its pitch without starting the envelopes again, and Glide on makes every note glide. Set 3 Range to Low and the third oscillator leaves the keys and moves the pitch, the filter or both. With Emphasis at the top the filter makes a tone of its own, a third of a semitone under Cutoff, which the keys play with Key tracking at Full. It has 36 parameters.
+
+Two things differ from the instruments it follows: the latest key plays instead of the lowest, and a velocity of 100 or more is an accent.
+
+Its `dsp.rs` puts together the parts in `crates/synth`. `examples/mono-mini-web` runs it in a browser.
+
+Ask your agent:
+
+- Render a low line with one, two and three oscillators at the same key, and compare the spectrum.
+- Make the lowest key play instead of the latest.

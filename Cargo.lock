@@ -212,6 +212,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "plugin-mono-mini"
+version = "0.0.1"
+dependencies = [
+ "ruse-blocks",
+ "ruse-core",
+ "ruse-host",
+ "ruse-synth",
+]
+
+[[package]]
+name = "plugin-mono-mini-web"
+version = "0.0.1"
+dependencies = [
+ "plugin-mono-mini",
+ "ruse-web",
+]
+
+[[package]]
 name = "plugin-multiband-compressor"
 version = "0.0.1"
 dependencies = [

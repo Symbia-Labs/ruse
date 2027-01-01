@@ -6,7 +6,7 @@
 //! that frequency. Each sample solves the four coupled stages together with the feedback (trapezoidal rule), with
 //! each diode's curve taken as its slope at the last sample's voltage.
 
-use crate::flush;
+use crate::{flush, slope};
 
 /// The feedback at which the ladder starts to oscillate by itself, without the high-pass in the loop.
 const EDGE: f32 = 17.0;
@@ -20,16 +20,6 @@ pub struct DiodeLadder {
     /// The feedback high-pass: its gain, and its state.
     hp_g: f32,
     hp_s: f32,
-}
-
-/// tanh(x) / x: a diode pair's conductance against the voltage across it.
-#[inline]
-fn slope(x: f32) -> f32 {
-    if x.abs() < 1e-3 {
-        1.0
-    } else {
-        x.tanh() / x
-    }
 }
 
 impl DiodeLadder {

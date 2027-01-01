@@ -5,14 +5,20 @@
 #![forbid(unsafe_code)]
 
 mod decimate;
+mod envelope;
 mod ladder;
+mod noise;
 mod notes;
 mod osc;
+mod transistor;
 
 pub use decimate::Halfband;
+pub use envelope::{Envelope, Times};
 pub use ladder::DiodeLadder;
+pub use noise::{Drift, Noise};
 pub use notes::{Held, Queue};
 pub use osc::{Osc, Shape};
+pub use transistor::TransistorLadder;
 
 /// The frequency of a MIDI note, which may fall between two keys.
 #[inline]
@@ -33,6 +39,16 @@ pub fn flush(x: f32) -> f32 {
         0.0
     } else {
         x
+    }
+}
+
+/// tanh(x) / x: how much a saturating stage conducts, against the voltage across it.
+#[inline]
+pub(crate) fn slope(x: f32) -> f32 {
+    if x.abs() < 1e-3 {
+        1.0
+    } else {
+        x.tanh() / x
     }
 }
 

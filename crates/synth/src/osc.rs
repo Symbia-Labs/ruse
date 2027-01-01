@@ -6,6 +6,8 @@ pub enum Shape {
     /// High for the first `width` of each cycle.
     Pulse,
     Triangle,
+    /// Halfway between a triangle and a saw.
+    Shark,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -41,11 +43,32 @@ impl Osc {
         let v = match shape {
             Shape::Saw => 2.0 * t - 1.0 - blep(t, dt),
             Shape::Triangle => 1.0 - 4.0 * (t - 0.5).abs(),
+            Shape::Shark => 0.5 * (2.0 * t - 1.0 - blep(t, dt)) + 0.5 * (1.0 - 4.0 * (t - 0.5).abs()),
             Shape::Pulse => {
                 let w = width.clamp(0.05, 0.95) as f64;
                 (if t < w { 1.0 } else { -1.0 }) + blep(t, dt) - blep((t - w).rem_euclid(1.0), dt)
             }
         };
         v as f32
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_shape_keeps_its_pitch_and_its_range() {
+        for shape in [Shape::Saw, Shape::Pulse, Shape::Triangle, Shape::Shark] {
+            let (mut o, mut last, mut rises, mut peak) = (Osc::at(0.25), 0.0f32, 0, 0.0f32);
+            for _ in 0..96_000 {
+                let v = o.next(shape, 110.0, 0.3, 96_000.0);
+                rises += (last < 0.0 && v >= 0.0) as u32;
+                peak = peak.max(v.abs());
+                last = v;
+            }
+            assert!((109..=111).contains(&rises), "{shape:?}: {rises}");
+            assert!((0.7..1.1).contains(&peak), "{shape:?}: {peak}");
+        }
     }
 }
