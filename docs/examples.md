@@ -287,3 +287,16 @@ Ask your agent:
 
 - Render a low line with one, two and three oscillators at the same key, and compare the spectrum.
 - Make the lowest key play instead of the latest.
+
+## RUSE Poly
+
+A six-voice synthesizer for pads, strings and brass, in the style of the affordable polyphonic instruments of the early 1980s. Each voice is a saw or a pulse and a square wave an octave below it, into a transistor ladder filter, with one envelope for the filter and the level. Spread tunes the voices a little apart and places them from left to right. All six then go through a chorus or a string ensemble, and a reverb. A seventh key takes the voice of the oldest released note, or of the oldest note when every key is down. It has 16 parameters.
+
+All Notes Off lets the notes fade with their release. All Sound Off also empties the reverb.
+
+Its `dsp.rs` puts together the parts in `crates/synth` and the `reverb` block. `examples/poly-six-web` runs it in a browser.
+
+Ask your agent:
+
+- Render a slow chord with Ensemble on Off, Chorus and Strings, and compare the width of each.
+- Add a second envelope, so that the filter can close while the level holds.

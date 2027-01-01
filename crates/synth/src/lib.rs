@@ -5,6 +5,7 @@
 #![forbid(unsafe_code)]
 
 mod decimate;
+mod ensemble;
 mod envelope;
 mod ladder;
 mod noise;
@@ -13,10 +14,11 @@ mod osc;
 mod transistor;
 
 pub use decimate::Halfband;
+pub use ensemble::Ensemble;
 pub use envelope::{Envelope, Times};
 pub use ladder::DiodeLadder;
 pub use noise::{Drift, Noise};
-pub use notes::{Held, Queue};
+pub use notes::{Held, Queue, Voices};
 pub use osc::{Osc, Shape};
 pub use transistor::TransistorLadder;
 

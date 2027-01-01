@@ -1,0 +1,17 @@
+[package]
+name = "plugin-poly-six"
+version = "0.0.1"
+edition = "2021"
+license = "MIT"
+description = "A six-voice synthesizer for pads, strings and brass, in the style of the affordable polyphonic instruments of the early 1980s: one oscillator and a sub oscillator a voice into a transistor ladder filter, one slow envelope for the filter and the level, a low-frequency oscillator, and a chorus, a string ensemble and a reverb for all six, played by MIDI."
+autobins = false
+
+[[bin]]
+name = "render-poly-six"
+path = "src/bin/render.rs"
+
+[dependencies]
+ruse-core = { workspace = true }
+ruse-blocks = { workspace = true }
+ruse-host = { workspace = true }
+ruse-synth = { workspace = true }

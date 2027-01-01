@@ -255,6 +255,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "plugin-poly-six"
+version = "0.0.1"
+dependencies = [
+ "ruse-blocks",
+ "ruse-core",
+ "ruse-host",
+ "ruse-synth",
+]
+
+[[package]]
+name = "plugin-poly-six-web"
+version = "0.0.1"
+dependencies = [
+ "plugin-poly-six",
+ "ruse-web",
+]
+
+[[package]]
 name = "plugin-ring-mod"
 version = "0.0.1"
 dependencies = [

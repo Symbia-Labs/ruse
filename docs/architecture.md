@@ -8,7 +8,7 @@ This page is for people who write DSP by hand or work on RUSE itself. To build p
 |---|---|
 | `ruse-core` | The `Plugin` trait, layouts, parameters, saved state, `Handoff` and the JSON description |
 | `ruse-blocks` | The DSP blocks, the expression language and the graph runtime |
-| `ruse-synth` | Parts for synthesizer voices, one sample at a time: an oscillator, noise, ladder filters, an envelope, held keys and a MIDI queue |
+| `ruse-synth` | Parts for synthesizer voices, one sample at a time: an oscillator, noise, ladder filters, an envelope, an ensemble, held keys, voice allocation and a MIDI queue |
 | `ruse-host` | WAV files, test signals, offline rendering with measurements, and the gates |
 | `ruse-clap` | The CLAP wrapper, and `ruse-clap-verify`, which loads a built bundle and exercises it |
 | `ruse-au` | The Audio Unit v2 wrapper for macOS, and `ruse-au-verify`, which loads a built component and exercises it |
