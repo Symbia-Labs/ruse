@@ -1,0 +1,510 @@
+{
+  "format": 2,
+  "name": "mono-mini",
+  "type": "instrument",
+  "title": "RUSE Mini",
+  "description": "A one-voice synthesizer in the style of the small three-oscillator instruments of the 1970s: three oscillators, noise and feedback into a transistor ladder filter, with two envelopes, glide, and the third oscillator free to modulate, played by MIDI. Overlapping notes glide without starting the envelopes again, and a velocity of 100 or more is an accent.",
+  "channels_min": 1,
+  "channels_max": 2,
+  "parameters": [
+    {
+      "id": "osc1_range",
+      "name": "1 Range",
+      "description": "The first oscillator's octave. 8' plays the key as written.",
+      "kind": "choice",
+      "choices": [
+        "32'",
+        "16'",
+        "8'",
+        "4'",
+        "2'"
+      ],
+      "default": 1,
+      "scope": "global",
+      "group": "Oscillator 1"
+    },
+    {
+      "id": "osc1_wave",
+      "name": "1 Wave",
+      "description": "The first oscillator's shape.",
+      "kind": "choice",
+      "choices": [
+        "Triangle",
+        "Shark",
+        "Saw",
+        "Square",
+        "Wide pulse",
+        "Narrow pulse"
+      ],
+      "default": 2,
+      "scope": "global",
+      "group": "Oscillator 1"
+    },
+    {
+      "id": "osc1_level",
+      "name": "1 Level",
+      "description": "How much of the first oscillator goes into the filter. Three loud ones drive it.",
+      "kind": "knob",
+      "unit": "%",
+      "min": 0,
+      "max": 100,
+      "default": 80,
+      "curve": "linear",
+      "scope": "global",
+      "group": "Oscillator 1"
+    },
+    {
+      "id": "osc2_range",
+      "name": "2 Range",
+      "description": "The second oscillator's octave.",
+      "kind": "choice",
+      "choices": [
+        "32'",
+        "16'",
+        "8'",
+        "4'",
+        "2'"
+      ],
+      "default": 1,
+      "scope": "global",
+      "group": "Oscillator 2"
+    },
+    {
+      "id": "osc2_tune",
+      "name": "2 Tune",
+      "description": "The second oscillator's pitch against the first.",
+      "kind": "knob",
+      "unit": "st",
+      "min": -7.5,
+      "max": 7.5,
+      "default": 0.07,
+      "curve": "linear",
+      "scope": "global",
+      "group": "Oscillator 2"
+    },
+    {
+      "id": "osc2_wave",
+      "name": "2 Wave",
+      "description": "The second oscillator's shape.",
+      "kind": "choice",
+      "choices": [
+        "Triangle",
+        "Shark",
+        "Saw",
+        "Square",
+        "Wide pulse",
+        "Narrow pulse"
+      ],
+      "default": 2,
+      "scope": "global",
+      "group": "Oscillator 2"
+    },
+    {
+      "id": "osc2_level",
+      "name": "2 Level",
+      "description": "How much of the second oscillator goes into the filter.",
+      "kind": "knob",
+      "unit": "%",
+      "min": 0,
+      "max": 100,
+      "default": 70,
+      "curve": "linear",
+      "scope": "global",
+      "group": "Oscillator 2"
+    },
+    {
+      "id": "osc3_range",
+      "name": "3 Range",
+      "description": "The third oscillator's octave. Low leaves the keys and runs slowly at Rate, for modulation.",
+      "kind": "choice",
+      "choices": [
+        "Low",
+        "32'",
+        "16'",
+        "8'",
+        "4'",
+        "2'"
+      ],
+      "default": 1,
+      "scope": "global",
+      "group": "Oscillator 3"
+    },
+    {
+      "id": "osc3_tune",
+      "name": "3 Tune",
+      "description": "The third oscillator's pitch against the first.",
+      "kind": "knob",
+      "unit": "st",
+      "min": -7.5,
+      "max": 7.5,
+      "default": -0.06,
+      "curve": "linear",
+      "scope": "global",
+      "group": "Oscillator 3"
+    },
+    {
+      "id": "osc3_wave",
+      "name": "3 Wave",
+      "description": "The third oscillator's shape.",
+      "kind": "choice",
+      "choices": [
+        "Triangle",
+        "Falling saw",
+        "Saw",
+        "Square",
+        "Wide pulse",
+        "Narrow pulse"
+      ],
+      "default": 2,
+      "scope": "global",
+      "group": "Oscillator 3"
+    },
+    {
+      "id": "osc3_level",
+      "name": "3 Level",
+      "description": "How much of the third oscillator goes into the filter.",
+      "kind": "knob",
+      "unit": "%",
+      "min": 0,
+      "max": 100,
+      "default": 0,
+      "curve": "linear",
+      "scope": "global",
+      "group": "Oscillator 3"
+    },
+    {
+      "id": "rate",
+      "name": "3 Rate",
+      "description": "The third oscillator's speed when its range is Low.",
+      "kind": "knob",
+      "unit": "Hz",
+      "min": 0.1,
+      "max": 30,
+      "default": 5.5,
+      "curve": "log",
+      "scope": "global",
+      "group": "Oscillator 3"
+    },
+    {
+      "id": "noise",
+      "name": "Noise",
+      "description": "How much noise goes into the filter.",
+      "kind": "knob",
+      "unit": "%",
+      "min": 0,
+      "max": 100,
+      "default": 0,
+      "curve": "linear",
+      "scope": "global",
+      "group": "Mixer"
+    },
+    {
+      "id": "noise_color",
+      "name": "Noise color",
+      "description": "White is bright; pink is as strong in every octave.",
+      "kind": "choice",
+      "choices": [
+        "White",
+        "Pink"
+      ],
+      "default": 0,
+      "scope": "global",
+      "group": "Mixer"
+    },
+    {
+      "id": "feedback",
+      "name": "Feedback",
+      "description": "The output fed back into the mixer, which thickens and then growls.",
+      "kind": "knob",
+      "unit": "%",
+      "min": 0,
+      "max": 100,
+      "default": 0,
+      "curve": "linear",
+      "scope": "global",
+      "group": "Mixer"
+    },
+    {
+      "id": "mod_amount",
+      "name": "Mod amount",
+      "description": "How far oscillator 3 or noise moves the pitch and the filter. This is the modulation wheel.",
+      "kind": "knob",
+      "unit": "%",
+      "min": 0,
+      "max": 100,
+      "default": 0,
+      "curve": "linear",
+      "scope": "global",
+      "group": "Modulation"
+    },
+    {
+      "id": "mod_mix",
+      "name": "Mod mix",
+      "description": "What does the moving: oscillator 3 at 0, noise at 100.",
+      "kind": "knob",
+      "unit": "%",
+      "min": 0,
+      "max": 100,
+      "default": 0,
+      "curve": "linear",
+      "scope": "global",
+      "group": "Modulation"
+    },
+    {
+      "id": "mod_pitch",
+      "name": "Mod pitch",
+      "description": "Moves the pitch of oscillators 1 and 2.",
+      "kind": "toggle",
+      "default": true,
+      "scope": "global",
+      "group": "Modulation"
+    },
+    {
+      "id": "mod_filter",
+      "name": "Mod filter",
+      "description": "Moves the filter.",
+      "kind": "toggle",
+      "default": false,
+      "scope": "global",
+      "group": "Modulation"
+    },
+    {
+      "id": "cutoff",
+      "name": "Cutoff",
+      "description": "Where the filter sits before its envelope opens it.",
+      "kind": "knob",
+      "unit": "Hz",
+      "min": 20,
+      "max": 12000,
+      "default": 300,
+      "curve": "log",
+      "scope": "global",
+      "group": "Filter"
+    },
+    {
+      "id": "emphasis",
+      "name": "Emphasis",
+      "description": "How strongly the filter rings at its cutoff. Near the top it makes a tone of its own.",
+      "kind": "knob",
+      "unit": "%",
+      "min": 0,
+      "max": 100,
+      "default": 25,
+      "curve": "linear",
+      "scope": "global",
+      "group": "Filter"
+    },
+    {
+      "id": "contour",
+      "name": "Contour",
+      "description": "How far the filter's envelope opens it.",
+      "kind": "knob",
+      "unit": "%",
+      "min": 0,
+      "max": 100,
+      "default": 50,
+      "curve": "linear",
+      "scope": "global",
+      "group": "Filter"
+    },
+    {
+      "id": "key_track",
+      "name": "Key tracking",
+      "description": "How far the cutoff follows the keys.",
+      "kind": "choice",
+      "choices": [
+        "Off",
+        "1/3",
+        "2/3",
+        "Full"
+      ],
+      "default": 1,
+      "scope": "global",
+      "group": "Filter"
+    },
+    {
+      "id": "filter_attack",
+      "name": "Filter attack",
+      "description": "How long the filter takes to open.",
+      "kind": "knob",
+      "unit": "ms",
+      "min": 1,
+      "max": 10000,
+      "default": 2,
+      "curve": "log",
+      "scope": "global",
+      "group": "Filter"
+    },
+    {
+      "id": "filter_decay",
+      "name": "Filter decay",
+      "description": "How long the filter takes to close to its sustain, to a tenth.",
+      "kind": "knob",
+      "unit": "ms",
+      "min": 5,
+      "max": 20000,
+      "default": 450,
+      "curve": "log",
+      "scope": "global",
+      "group": "Filter"
+    },
+    {
+      "id": "filter_sustain",
+      "name": "Filter sustain",
+      "description": "How open the filter stays while the key is down.",
+      "kind": "knob",
+      "unit": "%",
+      "min": 0,
+      "max": 100,
+      "default": 20,
+      "curve": "linear",
+      "scope": "global",
+      "group": "Filter"
+    },
+    {
+      "id": "attack",
+      "name": "Attack",
+      "description": "How long the sound takes to reach full level.",
+      "kind": "knob",
+      "unit": "ms",
+      "min": 1,
+      "max": 10000,
+      "default": 2,
+      "curve": "log",
+      "scope": "global",
+      "group": "Loudness"
+    },
+    {
+      "id": "decay",
+      "name": "Decay",
+      "description": "How long the sound takes to fall to its sustain, to a tenth.",
+      "kind": "knob",
+      "unit": "ms",
+      "min": 5,
+      "max": 20000,
+      "default": 700,
+      "curve": "log",
+      "scope": "global",
+      "group": "Loudness"
+    },
+    {
+      "id": "sustain",
+      "name": "Sustain",
+      "description": "The level while the key is down.",
+      "kind": "knob",
+      "unit": "%",
+      "min": 0,
+      "max": 100,
+      "default": 75,
+      "curve": "linear",
+      "scope": "global",
+      "group": "Loudness"
+    },
+    {
+      "id": "release",
+      "name": "Release",
+      "description": "On, the sound and the filter fall at their decay times after the key comes up. Off, the sound stops at once.",
+      "kind": "toggle",
+      "default": false,
+      "scope": "global",
+      "group": "Loudness"
+    },
+    {
+      "id": "tune",
+      "name": "Tune",
+      "description": "Pitch of the whole synthesizer.",
+      "kind": "knob",
+      "unit": "st",
+      "min": -12,
+      "max": 12,
+      "default": 0,
+      "curve": "linear",
+      "scope": "global",
+      "group": "Play"
+    },
+    {
+      "id": "glide",
+      "name": "Glide",
+      "description": "How long the pitch takes to reach the next note.",
+      "kind": "knob",
+      "unit": "ms",
+      "min": 1,
+      "max": 2000,
+      "default": 60,
+      "curve": "log",
+      "scope": "global",
+      "group": "Play"
+    },
+    {
+      "id": "glide_on",
+      "name": "Glide on",
+      "description": "Slid notes are the ones that overlap the note before.",
+      "kind": "choice",
+      "choices": [
+        "Slid notes",
+        "Every note"
+      ],
+      "default": 0,
+      "scope": "global",
+      "group": "Play"
+    },
+    {
+      "id": "accent",
+      "name": "Accent",
+      "description": "How much louder and brighter a note at velocity 100 or more is.",
+      "kind": "knob",
+      "unit": "%",
+      "min": 0,
+      "max": 100,
+      "default": 40,
+      "curve": "linear",
+      "scope": "global",
+      "group": "Play"
+    },
+    {
+      "id": "drift",
+      "name": "Drift",
+      "description": "How far the oscillators wander in pitch, each on its own.",
+      "kind": "knob",
+      "unit": "%",
+      "min": 0,
+      "max": 100,
+      "default": 25,
+      "curve": "linear",
+      "scope": "global",
+      "group": "Play"
+    },
+    {
+      "id": "level",
+      "name": "Level",
+      "description": "Output level.",
+      "kind": "knob",
+      "unit": "dB",
+      "min": -24,
+      "max": 6,
+      "default": 0,
+      "curve": "linear",
+      "scope": "global",
+      "group": "Play"
+    }
+  ],
+  "package": {
+    "vendor": "Symbia Labs",
+    "url": "https://symbia-labs.com",
+    "version": "0.0.1",
+    "id": "symbia-labs.mono-mini",
+    "features": [
+      "instrument",
+      "synthesizer",
+      "mono"
+    ],
+    "formats": [
+      "au",
+      "clap"
+    ],
+    "au": {
+      "subtype": "MnMi",
+      "manufacturer": "Symb"
+    }
+  }
+}

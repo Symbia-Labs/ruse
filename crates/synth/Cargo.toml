@@ -1,0 +1,8 @@
+[package]
+name = "ruse-synth"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "Parts for synthesizer voices written in Rust on RUSE: oscillators, ladder filters, a 2x decimator, held notes and a queue for MIDI."
+
+[dependencies]

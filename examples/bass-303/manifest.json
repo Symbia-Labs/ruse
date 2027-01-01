@@ -1,0 +1,160 @@
+{
+  "format": 2,
+  "name": "bass-303",
+  "type": "instrument",
+  "title": "RUSE 303",
+  "description": "A 303-style bass synthesizer: one saw or square oscillator through a resonant diode ladder filter, with slides and accents, played by MIDI. Overlapping notes slide, and a velocity of 100 or more is an accent.",
+  "channels_min": 1,
+  "channels_max": 2,
+  "parameters": [
+    {
+      "id": "wave",
+      "name": "Wave",
+      "description": "The oscillator's shape.",
+      "kind": "choice",
+      "choices": [
+        "Saw",
+        "Square"
+      ],
+      "default": "Saw",
+      "scope": "global",
+      "group": "Oscillator"
+    },
+    {
+      "id": "tune",
+      "name": "Tune",
+      "description": "Pitch, in semitones.",
+      "kind": "knob",
+      "unit": "st",
+      "min": -12,
+      "max": 12,
+      "default": 0,
+      "curve": "linear",
+      "scope": "global",
+      "group": "Oscillator"
+    },
+    {
+      "id": "cutoff",
+      "name": "Cutoff",
+      "description": "Where the filter sits before the envelope opens it, and where it rings.",
+      "kind": "knob",
+      "unit": "Hz",
+      "min": 60,
+      "max": 4000,
+      "default": 350,
+      "curve": "log",
+      "scope": "global",
+      "group": "Filter"
+    },
+    {
+      "id": "resonance",
+      "name": "Resonance",
+      "description": "How strongly the filter rings at its cutoff.",
+      "kind": "knob",
+      "unit": "%",
+      "min": 0,
+      "max": 100,
+      "default": 70,
+      "curve": "linear",
+      "scope": "global",
+      "group": "Filter"
+    },
+    {
+      "id": "env_mod",
+      "name": "Env mod",
+      "description": "How far each note opens the filter.",
+      "kind": "knob",
+      "unit": "%",
+      "min": 0,
+      "max": 100,
+      "default": 55,
+      "curve": "linear",
+      "scope": "global",
+      "group": "Filter"
+    },
+    {
+      "id": "decay",
+      "name": "Decay",
+      "description": "How long the filter takes to close after a note starts, to a tenth. An accented note always closes fast.",
+      "kind": "knob",
+      "unit": "ms",
+      "min": 100,
+      "max": 3000,
+      "default": 500,
+      "curve": "log",
+      "scope": "global",
+      "group": "Filter"
+    },
+    {
+      "id": "accent",
+      "name": "Accent",
+      "description": "How much louder and brighter an accented note is. Accents close together build up.",
+      "kind": "knob",
+      "unit": "%",
+      "min": 0,
+      "max": 100,
+      "default": 60,
+      "curve": "linear",
+      "scope": "global",
+      "group": "Play"
+    },
+    {
+      "id": "slide",
+      "name": "Slide",
+      "description": "How long the pitch takes to reach a slid note.",
+      "kind": "knob",
+      "unit": "ms",
+      "min": 10,
+      "max": 500,
+      "default": 60,
+      "curve": "log",
+      "scope": "global",
+      "group": "Play"
+    },
+    {
+      "id": "drive",
+      "name": "Drive",
+      "description": "Distortion after the filter.",
+      "kind": "knob",
+      "unit": "dB",
+      "min": 0,
+      "max": 36,
+      "default": 0,
+      "curve": "linear",
+      "scope": "global",
+      "group": "Output"
+    },
+    {
+      "id": "level",
+      "name": "Level",
+      "description": "Output level.",
+      "kind": "knob",
+      "unit": "dB",
+      "min": -24,
+      "max": 6,
+      "default": 0,
+      "curve": "linear",
+      "scope": "global",
+      "group": "Output"
+    }
+  ],
+  "package": {
+    "vendor": "Symbia Labs",
+    "url": "https://symbia-labs.com",
+    "version": "0.0.1",
+    "id": "symbia-labs.bass-303",
+    "features": [
+      "instrument",
+      "synthesizer",
+      "mono"
+    ],
+    "formats": [
+      "au",
+      "clap"
+    ],
+    "au": {
+      "subtype": "B303",
+      "manufacturer": "Symb"
+    }
+  }
+}

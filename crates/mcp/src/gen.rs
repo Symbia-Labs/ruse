@@ -252,12 +252,13 @@ fn dependencies(toml: &str) -> Vec<(String, String)> {
 pub fn workspace_toml(ruse: &std::path::Path) -> String {
     let path = |krate: &str| lit_str(&ruse.join("crates").join(krate).display().to_string());
     format!(
-        "[workspace]\nresolver = \"2\"\nmembers = [\"plugins/*\"]\n\n# The RUSE crates. To build against a release instead of a local checkout, give each a git URL and tag.\n[workspace.dependencies]\nruse-core = {{ path = {} }}\nruse-blocks = {{ path = {} }}\nruse-host = {{ path = {} }}\nruse-clap = {{ path = {} }}\nruse-au = {{ path = {} }}\n\n# Renders and gate tests run seconds of audio, so build them optimized.\n[profile.dev]\nopt-level = 3\n",
+        "[workspace]\nresolver = \"2\"\nmembers = [\"plugins/*\"]\n\n# The RUSE crates. To build against a release instead of a local checkout, give each a git URL and tag.\n[workspace.dependencies]\nruse-core = {{ path = {} }}\nruse-blocks = {{ path = {} }}\nruse-host = {{ path = {} }}\nruse-clap = {{ path = {} }}\nruse-au = {{ path = {} }}\nruse-synth = {{ path = {} }}\n\n# Renders and gate tests run seconds of audio, so build them optimized.\n[profile.dev]\nopt-level = 3\n",
         path("core"),
         path("blocks"),
         path("host"),
         path("clap"),
-        path("au")
+        path("au"),
+        path("synth")
     )
 }
 

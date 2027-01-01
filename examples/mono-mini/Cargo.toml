@@ -1,0 +1,17 @@
+[package]
+name = "plugin-mono-mini"
+version = "0.0.1"
+edition = "2021"
+license = "MIT"
+description = "A one-voice synthesizer in the style of the small three-oscillator instruments of the 1970s: three oscillators, noise and feedback into a transistor ladder filter, with two envelopes, glide, and the third oscillator free to modulate, played by MIDI. Overlapping notes glide without starting the envelopes again, and a velocity of 100 or more is an accent."
+autobins = false
+
+[[bin]]
+name = "render-mono-mini"
+path = "src/bin/render.rs"
+
+[dependencies]
+ruse-core = { workspace = true }
+ruse-blocks = { workspace = true }
+ruse-host = { workspace = true }
+ruse-synth = { workspace = true }

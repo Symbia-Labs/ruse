@@ -263,3 +263,40 @@ Ask your agent:
 - Render a bar of kick, snare and hats, and make the kick longer.
 - Give the snare its own Tune knob.
 - Write a new instrument, such as a bell with a decay knob, and package it.
+
+## RUSE 303
+
+A 303-style bass synthesizer: one saw or square oscillator through a resonant diode ladder filter, played from MIDI one note at a time. A note that overlaps the last one slides to its pitch without starting the envelopes again. A velocity of 100 or more is an accent: louder, with a fast filter decay, and a run of accents opens the filter further each time. Its parameters are Wave, Tune, Cutoff, Resonance, Env mod, Decay, Accent, Slide, Drive and Level.
+
+Its `dsp.rs` puts together the parts in `crates/synth`, which another synthesizer can use too. `examples/bass-303-web` runs it in a browser.
+
+Ask your agent:
+
+- Render a line with two overlapping notes and an accent, and compare Slide at 30 and 200 ms.
+- Add a sub oscillator an octave down, with its own level.
+
+## RUSE Mini
+
+A one-voice synthesizer in the style of the small three-oscillator instruments of the 1970s. Three oscillators, noise and the synthesizer's own output are mixed into a transistor ladder filter and an amplifier, each with an envelope. A note that overlaps the last one glides to its pitch without starting the envelopes again, and Glide on makes every note glide. Set 3 Range to Low and the third oscillator leaves the keys and moves the pitch, the filter or both. With Emphasis at the top the filter makes a tone of its own, a third of a semitone under Cutoff, which the keys play with Key tracking at Full. It has 36 parameters.
+
+Two things differ from the instruments it follows: the latest key plays instead of the lowest, and a velocity of 100 or more is an accent.
+
+Its `dsp.rs` puts together the parts in `crates/synth`. `examples/mono-mini-web` runs it in a browser.
+
+Ask your agent:
+
+- Render a low line with one, two and three oscillators at the same key, and compare the spectrum.
+- Make the lowest key play instead of the latest.
+
+## RUSE Poly
+
+A six-voice synthesizer for pads, strings and brass, in the style of the affordable polyphonic instruments of the early 1980s. Each voice is a saw or a pulse and a square wave an octave below it, into a transistor ladder filter, with one envelope for the filter and the level. Spread tunes the voices a little apart and places them from left to right. All six then go through a chorus or a string ensemble, and a reverb. A seventh key takes the voice of the oldest released note, or of the oldest note when every key is down. It has 16 parameters.
+
+All Notes Off lets the notes fade with their release. All Sound Off also empties the reverb.
+
+Its `dsp.rs` puts together the parts in `crates/synth` and the `reverb` block. `examples/poly-six-web` runs it in a browser.
+
+Ask your agent:
+
+- Render a slow chord with Ensemble on Off, Chorus and Strings, and compare the width of each.
+- Add a second envelope, so that the filter can close while the level holds.

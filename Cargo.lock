@@ -3,6 +3,24 @@
 version = 4
 
 [[package]]
+name = "plugin-bass-303"
+version = "0.0.1"
+dependencies = [
+ "ruse-blocks",
+ "ruse-core",
+ "ruse-host",
+ "ruse-synth",
+]
+
+[[package]]
+name = "plugin-bass-303-web"
+version = "0.0.1"
+dependencies = [
+ "plugin-bass-303",
+ "ruse-web",
+]
+
+[[package]]
 name = "plugin-bus-compressor"
 version = "0.0.1"
 dependencies = [
@@ -194,6 +212,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "plugin-mono-mini"
+version = "0.0.1"
+dependencies = [
+ "ruse-blocks",
+ "ruse-core",
+ "ruse-host",
+ "ruse-synth",
+]
+
+[[package]]
+name = "plugin-mono-mini-web"
+version = "0.0.1"
+dependencies = [
+ "plugin-mono-mini",
+ "ruse-web",
+]
+
+[[package]]
 name = "plugin-multiband-compressor"
 version = "0.0.1"
 dependencies = [
@@ -216,6 +252,24 @@ version = "0.0.1"
 dependencies = [
  "plugin-multiband-compressor",
  "ruse-clap",
+]
+
+[[package]]
+name = "plugin-poly-six"
+version = "0.0.1"
+dependencies = [
+ "ruse-blocks",
+ "ruse-core",
+ "ruse-host",
+ "ruse-synth",
+]
+
+[[package]]
+name = "plugin-poly-six-web"
+version = "0.0.1"
+dependencies = [
+ "plugin-poly-six",
+ "ruse-web",
 ]
 
 [[package]]
@@ -320,6 +374,10 @@ dependencies = [
  "ruse-blocks",
  "ruse-core",
 ]
+
+[[package]]
+name = "ruse-synth"
+version = "0.1.0"
 
 [[package]]
 name = "ruse-tape"

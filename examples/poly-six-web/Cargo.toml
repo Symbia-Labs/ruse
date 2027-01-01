@@ -1,0 +1,13 @@
+[package]
+name = "plugin-poly-six-web"
+version = "0.0.1"
+edition = "2021"
+license = "MIT"
+
+[lib]
+name = "poly_six_web"
+crate-type = ["cdylib"]
+
+[dependencies]
+ruse-web = { workspace = true }
+plugin-poly-six = { path = "../poly-six" }
