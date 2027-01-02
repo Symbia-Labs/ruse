@@ -1,0 +1,13 @@
+[package]
+name = "plugin-mono-101-web"
+version = "0.0.1"
+edition = "2021"
+license = "MIT"
+
+[lib]
+name = "mono_101_web"
+crate-type = ["cdylib"]
+
+[dependencies]
+ruse-web = { workspace = true }
+plugin-mono-101 = { path = "../mono-101" }

@@ -300,3 +300,16 @@ Ask your agent:
 
 - Render a slow chord with Ensemble on Off, Chorus and Strings, and compare the width of each.
 - Add a second envelope, so that the filter can close while the level holds.
+
+## RUSE 101
+
+A one-voice synthesizer for sequences, basses and leads, in the style of the small single-oscillator instruments of the early 1980s. A saw, a pulse and a square wave an octave below come from one oscillator, so they stay locked together. With some noise they go through a four-stage transconductance filter and an amplifier, and one envelope moves both. A slow triangle wave sways the filter, the width of the pulse or the pitch. Notes that overlap glide without starting the envelope again. It has 16 parameters.
+
+All Notes Off lets the note fade with its release. All Sound Off cuts it.
+
+Its `dsp.rs` puts together the parts in `crates/synth`. `examples/mono-101-web` runs it in a browser.
+
+Ask your agent:
+
+- Render one note with Resonance at 0, 50 and 100, and compare the octave bands.
+- Add a choice of one or two octaves for the sub oscillator.

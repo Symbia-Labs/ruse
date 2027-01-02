@@ -1,0 +1,17 @@
+[package]
+name = "plugin-mono-101"
+version = "0.0.1"
+edition = "2021"
+license = "MIT"
+description = "A monophonic synthesizer for sequences, basses and leads, in the style of the small single-oscillator instruments of the early 1980s: a saw, a pulse, a sub oscillator and noise into a four-stage transconductance filter and an amplifier, with one envelope and one slow wave, played by MIDI."
+autobins = false
+
+[[bin]]
+name = "render-mono-101"
+path = "src/bin/render.rs"
+
+[dependencies]
+ruse-core = { workspace = true }
+ruse-blocks = { workspace = true }
+ruse-host = { workspace = true }
+ruse-synth = { workspace = true }
