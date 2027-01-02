@@ -25,14 +25,20 @@
 //! effects, and buttons to load one, open its window, bypass it and remove it. The window sends
 //! the same requests (`ruse_au`'s chooser).
 //!
+//! Everything that touches the loaded effect, apart from its audio, runs on the host's main thread
+//! (`on_main`). Many effects take the thread that opens them as their window's thread, and one
+//! opened on another thread can hang the host when its window opens.
+//!
 //! Audio Units exist on macOS only, so the crate is empty elsewhere.
 #![cfg(target_os = "macos")]
 
 use ruse_au::host::{self, Hosted, ParamDesc, Slot, UnitInfo};
+use ruse_au::main_thread::{self, Missed, Wait};
 use ruse_core::value::Json;
 use ruse_core::{BusInfo, Channels, Extension, Layout, ParamInfo, ParamSet, Plugin, ProcessContext, Setup};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
+use std::time::{Duration, Instant};
 
 const LAYOUT: Layout = Layout {
     inputs: &[BusInfo {
@@ -72,12 +78,16 @@ impl Default for PluginHost {
         let slot = Arc::new(Slot::default());
         let params = ParamSet::new(PARAMS);
         params.at(1).set(new_slot_number() as f32);
-        let control = Arc::new(Control {
+        let control = Arc::new_cyclic(|me| Control {
+            me: me.clone(),
             slot: slot.clone(),
             loaded: Mutex::new(None),
             params: params.clone(),
             changed: Mutex::new(None),
             loading: AtomicBool::new(false),
+            closing: AtomicBool::new(false),
+            waiting: Mutex::new(None),
+            last: Mutex::new(Vec::new()),
         });
         let watched = Arc::downgrade(&control);
         let _ = std::thread::Builder::new().name("plugin-host state".into()).spawn(move || watch(watched));
@@ -104,12 +114,12 @@ fn state_file(slot: u32) -> std::path::PathBuf {
 
 /// Keeps the state file current and loads the effect a restored slot number names. Ends when the
 /// instance does. Not the audio thread.
-fn watch(control: std::sync::Weak<Control>) {
+fn watch(control: Weak<Control>) {
     let mut seen = 0u32;
     let mut written: Vec<u8> = Vec::new();
-    let mut tick = 0u32;
+    let mut next = Instant::now() + CHECK;
     loop {
-        std::thread::sleep(std::time::Duration::from_millis(250));
+        std::thread::sleep(Duration::from_millis(250));
         let Some(c) = control.upgrade() else { return };
         let slot = c.slot_number();
         if slot != seen {
@@ -117,23 +127,29 @@ fn watch(control: std::sync::Weak<Control>) {
             written.clear();
             if let Ok(bytes) = std::fs::read(state_file(slot)) {
                 if !bytes.is_empty() && bytes != c.snapshot() {
-                    let ok = c.restore(&bytes);
+                    let ok = c.restore(&bytes, true);
                     log(&format!("slot {slot}: restored from its file: {ok}"));
-                    c.tell_host();
                 }
                 written = bytes;
             }
         }
-        tick += 1;
-        if tick.is_multiple_of(8) && c.unit().is_some() {
-            let now = c.snapshot();
-            if now != written {
-                c.persist(&now);
-                written = now;
+        if Instant::now() >= next {
+            let began = Instant::now();
+            if c.unit().is_some() {
+                let now = c.snapshot();
+                if !now.is_empty() && now != written {
+                    c.persist(&now);
+                    written = now;
+                }
             }
+            // An effect that is slow to give its state is asked less often, since its window waits meanwhile.
+            next = Instant::now() + CHECK.max(began.elapsed() * 50);
         }
     }
 }
+
+/// How often the state file is compared with the effect's state.
+const CHECK: Duration = Duration::from_secs(2);
 
 impl Plugin for PluginHost {
     fn layout(&self) -> Layout {
@@ -172,13 +188,21 @@ impl Plugin for PluginHost {
 
 /// Loads the inner effect and answers for it, on any thread but the audio thread.
 struct Control {
+    me: Weak<Control>,
     slot: Arc<Slot>,
     loaded: Mutex<Option<UnitInfo>>,
     params: ParamSet,
     changed: Mutex<Option<Box<dyn Fn() + Send + Sync>>>,
-    // Set while an effect loads. The window and live control are on different threads, and an
-    // effect may need the main thread to load, so a second request is refused, not left waiting.
+    // Set while something uses the effect. That is always the main thread, so a second request
+    // comes from an effect that runs the event loop meanwhile, and is refused.
     loading: AtomicBool,
+    // Set when the host closes the instance, for requests that wait for the main thread.
+    closing: AtomicBool,
+    // A saved state whose effect hasn't opened, because the main thread is busy or the effect
+    // isn't installed or refused to open. The host saves it back as it came.
+    waiting: Mutex<Option<Vec<u8>>>,
+    // The state as last read, for a save while the effect can't be asked.
+    last: Mutex<Vec<u8>>,
 }
 
 /// Clears `loading` however the load ends.
@@ -192,7 +216,25 @@ impl Drop for Loading<'_> {
 
 const STATE_MAGIC: &[u8; 4] = b"RHST";
 
+/// For a request from live control, whose client waits 30 seconds for the reply.
+const REQUEST: Wait = Wait { start: Duration::from_secs(10), finish: Duration::from_secs(25), keep: false };
+/// For a host that saves. Its main thread may be waiting for this save, so the wait is short.
+const SAVE: Wait = Wait { start: Duration::from_secs(2), finish: Duration::from_secs(10), keep: false };
+/// For a saved state coming back: it stays in line when the main thread is busy, such as while a
+/// host opens its project.
+const RESTORE: Wait = Wait { start: Duration::from_secs(3), finish: Duration::from_secs(25), keep: true };
+
 impl Control {
+    /// Runs `f` on the main thread, with nothing else using the effect. None when the effect is in use.
+    fn on_main<R: Send + 'static>(&self, wait: Wait, f: impl FnOnce(&Control) -> R + Send + 'static) -> Result<Option<R>, Missed> {
+        let me = self.me.clone();
+        main_thread::run(wait, || self.closing.load(Ordering::SeqCst), move || {
+            let c = me.upgrade()?;
+            let _using = c.start_loading().ok()?;
+            Some(f(&c))
+        })
+    }
+
     fn load(&self, info: &UnitInfo, state: Option<&[u8]>) -> Result<(), String> {
         if info.codes() == OWN_CODES {
             return Err("Plugin Host won't load itself".into());
@@ -207,7 +249,19 @@ impl Control {
         if let Ok(mut l) = self.loaded.lock() {
             *l = Some(info);
         }
+        self.hold(None);
         restored
+    }
+
+    /// Keeps a saved state whose effect isn't open, or lets go of it.
+    fn hold(&self, state: Option<Vec<u8>>) {
+        if let Ok(mut w) = self.waiting.lock() {
+            *w = state;
+        }
+    }
+
+    fn held(&self) -> Option<Vec<u8>> {
+        self.waiting.lock().ok().and_then(|w| w.clone())
     }
 
     fn start_loading(&self) -> Result<Loading<'_>, String> {
@@ -285,23 +339,28 @@ impl Control {
             "load" => {
                 let query = req.get("unit").and_then(Json::as_str).ok_or("load needs unit: a name or codes such as 'aufx nbeq appl'")?;
                 let info = host::find(query)?;
-                let _loading = self.start_loading()?;
                 self.load(&info, None)?;
                 log(&format!("load {} ({})", info.name, info.codes()));
                 self.changed_from_outside();
                 Ok(Json::obj(vec![("loaded", self.loaded_json()), ("params", self.params_json())]))
             }
             "unload" => {
-                let _loading = self.start_loading()?;
                 self.slot.install(None)?;
                 if let Ok(mut l) = self.loaded.lock() {
                     *l = None;
                 }
+                self.hold(None);
                 self.changed_from_outside();
                 Ok(Json::obj(vec![("loaded", Json::Null)]))
             }
             // Never waits on the effect, so the window can ask often.
-            "chooser" => Ok(Json::obj(vec![("loaded", self.loaded_json()), ("bypass", Json::Bool(self.params.at(0).get() >= 0.5))])),
+            "chooser" => {
+                let mut items = vec![("loaded", self.loaded_json()), ("bypass", Json::Bool(self.params.at(0).get() >= 0.5))];
+                if let Some((_, name, _)) = self.held().as_deref().and_then(parse_state) {
+                    items.push(("waiting", Json::str(name)));
+                }
+                Ok(Json::obj(items))
+            }
             "bypass" => {
                 let on = req.get("on").and_then(Json::as_bool).ok_or("bypass needs on: true or false")?;
                 self.params.at(0).set(on as u8 as f32);
@@ -315,12 +374,10 @@ impl Control {
                 ("tail_samples", Json::Num(self.slot.tail_samples() as f64)),
             ])),
             "show" => {
-                let _loading = self.start_loading()?;
                 self.slot.with(|h| h.show_window()).ok_or("nothing is loaded")?;
                 Ok(Json::obj(vec![("loaded", self.loaded_json()), ("window", Json::str("opening"))]))
             }
             "hide" => {
-                let _loading = self.start_loading()?;
                 self.slot.with(|h| h.hide_window()).ok_or("nothing is loaded")?;
                 Ok(Json::obj(vec![("window", Json::str("closing"))]))
             }
@@ -378,7 +435,21 @@ impl Control {
 
 impl Extension for Control {
     fn handle(&self, op: &str, request: &Json) -> Option<Json> {
-        match self.reply(op, request) {
+        let result = match op {
+            "load" | "unload" | "show" | "hide" | "loaded" | "params" | "inner_get" | "inner_set" => {
+                let (name, req) = (op.to_string(), request.clone());
+                match self.on_main(REQUEST, move |c| c.reply(&name, &req)) {
+                    Ok(Some(r)) => r,
+                    Ok(None) => Err("the effect is busy; try again in a moment".into()),
+                    Err(Missed::NotStarted) => Err("the host's main thread is busy, so nothing was changed; try again in a moment".into()),
+                    Err(Missed::StillRunning) => Err("the effect hasn't finished, and goes on by itself; ask for loaded in a moment".into()),
+                    Err(Missed::Stopped) => Err("the host is closing this instance".into()),
+                    Err(Missed::Failed) => Err("that failed inside Plugin Host".into()),
+                }
+            }
+            _ => self.reply(op, request),
+        };
+        match result {
             Err(e) if e.is_empty() => None,
             Err(e) => Some(Json::obj(vec![("ok", Json::Bool(false)), ("error", Json::str(e))])),
             Ok(Json::Obj(mut items)) => {
@@ -396,7 +467,7 @@ impl Extension for Control {
     }
 
     fn load(&self, bytes: &[u8]) -> bool {
-        let ok = self.restore(bytes);
+        let ok = self.restore(bytes, false);
         log(&format!("load from the host: {} bytes: {ok}", bytes.len()));
         ok
     }
@@ -409,6 +480,10 @@ impl Extension for Control {
         Some(self.slot.tail_samples())
     }
 
+    fn closing(&self) {
+        self.closing.store(true, Ordering::SeqCst);
+    }
+
     fn attach(&self, state_changed: Box<dyn Fn() + Send + Sync>) {
         if let Ok(mut g) = self.changed.lock() {
             *g = Some(state_changed);
@@ -417,24 +492,58 @@ impl Extension for Control {
 }
 
 impl Control {
-    /// The inner effect's codes and name, then its whole state. Empty with nothing loaded.
+    /// The inner effect's codes and name, then its whole state. Empty with nothing loaded. A saved
+    /// state whose effect isn't open comes back as it was, and while the effect can't be asked, so
+    /// does the last one read: a host that saves then must not lose the effect or its settings.
     fn snapshot(&self) -> Vec<u8> {
-        let Some(info) = self.unit() else {
-            return Vec::new();
-        };
-        let state = self.slot.with(|h| h.state()).flatten().unwrap_or_default();
-        let mut out = Vec::new();
-        out.extend_from_slice(STATE_MAGIC);
-        for text in [info.codes(), info.name.clone()] {
-            out.extend_from_slice(&(text.len() as u32).to_le_bytes());
-            out.extend_from_slice(text.as_bytes());
+        if let Some(held) = self.held() {
+            return held;
         }
-        out.extend_from_slice(&(state.len() as u64).to_le_bytes());
-        out.extend_from_slice(&state);
-        out
+        if let Ok(Some(Some(now))) = self.on_main(SAVE, |c| c.read_state()) {
+            if let Ok(mut l) = self.last.lock() {
+                *l = now.clone();
+            }
+            return now;
+        }
+        self.last.lock().map(|l| l.clone()).unwrap_or_default()
     }
 
-    fn restore(&self, bytes: &[u8]) -> bool {
+    /// The state as the effect gives it now, on the main thread. None when the effect gives none.
+    /// The name comes from the same effect as the state, whatever loads or unloads meanwhile.
+    fn read_state(&self) -> Option<Vec<u8>> {
+        let Some((info, state)) = self.slot.with(|h| (h.info().clone(), h.state())) else {
+            return Some(Vec::new());
+        };
+        Some(state_bytes(&info.codes(), &info.name, &state?))
+    }
+
+    /// Loads the effect a saved state names and gives it its settings. True also when that is still
+    /// to come, in line for the main thread. `tell` tells the host afterward.
+    fn restore(&self, bytes: &[u8], tell: bool) -> bool {
+        if parse_state(bytes).is_none() {
+            return false;
+        }
+        self.hold(Some(bytes.to_vec()));
+        let done = self.on_main(RESTORE, move |c| {
+            // The newest one, or none when something else was loaded since.
+            let Some(held) = c.held() else { return true };
+            let ok = c.restore_now(&held);
+            if tell {
+                c.tell_host();
+            }
+            ok
+        });
+        match done {
+            Ok(Some(ok)) => ok,
+            Err(Missed::NotStarted | Missed::StillRunning) => {
+                log("restore: the main thread is busy; the effect loads when it is free");
+                true
+            }
+            _ => false,
+        }
+    }
+
+    fn restore_now(&self, bytes: &[u8]) -> bool {
         let Some((codes, name, state)) = parse_state(bytes) else {
             return false;
         };
@@ -448,15 +557,38 @@ impl Control {
         // A project reopening loads the same effect again: skip the reload, restore the state.
         let same = self.unit().map(|u| u.codes() == codes).unwrap_or(false);
         let result = if same {
-            self.slot.with(|h| h.restore(state)).unwrap_or(Err("nothing is loaded".into()))
+            let r = self.slot.with(|h| h.restore(state)).unwrap_or(Err("nothing is loaded".into()));
+            self.hold(None);
+            r
         } else {
-            self.load(&info, Some(state))
+            let r = self.load(&info, Some(state));
+            // It didn't open: the effect before it goes, and the saved state stays for the next save.
+            if r.is_err() && self.held().is_some() {
+                let _ = self.slot.install(None);
+                if let Ok(mut l) = self.loaded.lock() {
+                    *l = None;
+                }
+            }
+            r
         };
         if let Err(e) = &result {
             log(&format!("restore {} ({codes}): {e}", info.name));
         }
         result.is_ok()
     }
+}
+
+/// A saved state: what `parse_state` reads.
+fn state_bytes(codes: &str, name: &str, state: &[u8]) -> Vec<u8> {
+    let mut out = Vec::new();
+    out.extend_from_slice(STATE_MAGIC);
+    for text in [codes, name] {
+        out.extend_from_slice(&(text.len() as u32).to_le_bytes());
+        out.extend_from_slice(text.as_bytes());
+    }
+    out.extend_from_slice(&(state.len() as u64).to_le_bytes());
+    out.extend_from_slice(state);
+    out
 }
 
 fn parse_state(bytes: &[u8]) -> Option<(String, String, &[u8])> {
@@ -562,6 +694,21 @@ mod tests {
         let (codes, name, state) = parse_state(&b).unwrap();
         assert_eq!((codes.as_str(), name.as_str(), state), ("aufx nbeq appl", "Apple: AUNBandEQ", &b"abc"[..]));
         assert!(parse_state(&b[..b.len() - 1]).is_none());
+    }
+
+    /// A project whose effect isn't on this Mac keeps the effect's settings when it is saved again.
+    #[test]
+    fn keeps_the_settings_of_an_effect_that_does_not_open() {
+        let a = PluginHost::default();
+        let ext = a.extension().unwrap();
+        let saved = state_bytes("aufx none none", "Nobody: Nothing", b"its settings");
+        assert!(!ext.load(&saved));
+        assert_eq!(ext.save(), saved);
+        let now = ext.handle("chooser", &Json::obj(vec![])).unwrap();
+        assert_eq!(now.get("waiting").and_then(Json::as_str), Some("Nobody: Nothing"));
+        ext.handle("unload", &Json::obj(vec![])).unwrap();
+        assert!(ext.save().is_empty(), "removing it lets go of them");
+        let _ = std::fs::remove_file(state_file(a.control.slot_number()));
     }
 
     /// What the window asks: the list without Plugin Host itself, what is loaded, and bypass. And a

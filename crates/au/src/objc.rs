@@ -39,9 +39,6 @@ extern "C" {}
 extern "C" {}
 
 extern "C" {
-    pub(crate) static _dispatch_main_q: c_void;
-    pub(crate) fn dispatch_async_f(queue: *const c_void, context: *mut c_void, work: extern "C" fn(*mut c_void));
-    pub(crate) fn dispatch_sync_f(queue: *const c_void, context: *mut c_void, work: extern "C" fn(*mut c_void));
     pub(crate) fn pthread_main_np() -> i32;
 }
 

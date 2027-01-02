@@ -12,6 +12,13 @@ When a host creates an instance of a RUSE plugin, AU or CLAP, the instance:
 2. writes `~/Library/Application Support/RUSE/instances/<pid>-<port>.json`, readable only
    by you, with the plugin's name, the host process, the port and a random token.
 
+Some hosts run plugins in a sandbox that refuses a listening port. Logic's Audio Unit process
+can be one. There the instance listens on a Unix socket in the same folder, `<pid>-s0.sock`, and
+its file is `<pid>-s0.card`, with the socket's path under `socket`. The token and the requests
+are the same. Ruse 0.3.0's tools don't list these instances. When an instance can't listen at all,
+it runs without live control and writes the reason to
+`~/Library/Application Support/RUSE/live-control.log`.
+
 When the host removes the instance, the listener stops and the file is deleted. A file
 left by a host that crashed is deleted the next time `live_instances` looks.
 
@@ -101,10 +108,17 @@ an agent loaded.
 | `chooser` | `{"op":"chooser"}` | the loaded effect and whether it is bypassed, for the window |
 | `unload` | `{"op":"unload"}` | |
 
-While an effect loads, `load`, `unload`, `show` and `hide` are refused. Try again in a moment.
+Plugin Host opens the effect, and answers every request that reaches it, on the host's main
+thread, since many effects tie their window to the thread that opened them. When the host keeps
+that thread busy for 10 seconds, the request is refused and nothing changes. While an effect
+loads, a second request is refused. Try again in a moment.
 
 A parameter is named by its id, its exact name, or the one name that contains the text. A
 value is a number, a choice's name, or true and false. The `live_host` tool sends these.
+
+When an effect in a project doesn't open, such as one that isn't installed, Plugin Host keeps its
+saved settings and gives them back to the host at the next save. `chooser` then names it under
+`waiting`.
 
 When the host saves the project, Plugin Host saves the effect's codes and its whole state (its
 class info, as the effect gives it to any host). When the project opens, Plugin Host loads the

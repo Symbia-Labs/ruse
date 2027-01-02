@@ -5,8 +5,12 @@
 //! unit a plugin runs, so another thread can load a new one while the audio thread renders.
 //! The unsafe code that talks to the Audio Unit API stays here, in the format crate; a plugin uses
 //! the safe types.
+//!
+//! Open, show, hide, restore and drop a hosted unit on the main thread, through
+//! [`crate::main_thread`]: many effects take the thread that opens them as their window's thread.
 
 use crate::host_ui::Ui;
+use crate::main_thread;
 use crate::sys::*;
 use std::ffi::{c_void, CStr};
 use std::ptr::{null, null_mut};
@@ -527,14 +531,30 @@ impl Hosted {
 
 impl Drop for Hosted {
     fn drop(&mut self) {
-        // The window goes first, on the main thread, while the unit is still open.
-        self.ui.retire();
-        // SAFETY: the unit is open and nothing renders it any more (see Slot::install).
-        unsafe {
-            if self.ready {
-                AudioUnitUninitialize(self.unit);
+        let unit = self.unit as usize;
+        let ready = self.ready;
+        let ui = self.ui.clone();
+        // Its input callback reads the feed until the unit is gone.
+        let feed = std::mem::replace(&mut self.feed, Box::new(Feed { scratch: Vec::new(), channels: 0 }));
+        let close = move || {
+            // The window goes first, while the unit is still open.
+            ui.retire();
+            let unit = unit as AudioComponentInstance;
+            // SAFETY: the unit is open and nothing renders it any more (see Slot::install).
+            unsafe {
+                if ready {
+                    AudioUnitUninitialize(unit);
+                }
+                AudioComponentInstanceDispose(unit);
             }
-            AudioComponentInstanceDispose(self.unit);
+            drop(feed);
+        };
+        // Never waits for the main thread, which may be waiting for this one. Without a main run
+        // loop no window was ever opened, so the unit can go here.
+        if main_thread::is_main() || !main_thread::has_loop() {
+            close();
+        } else {
+            main_thread::post(close);
         }
     }
 }
@@ -670,8 +690,7 @@ impl Slot {
         while self.rendering.load(Ordering::SeqCst) {
             std::thread::sleep(std::time::Duration::from_micros(200));
         }
-        // Dropped after the lock, since closing its window waits on the main thread, which may be
-        // waiting on this lock in a host call.
+        // Dropped after the lock, since an effect may call its host while it closes.
         drop(setup);
         if !old.is_null() {
             // SAFETY: old came from Box::into_raw above; it is out of the slot, and no render holds it.

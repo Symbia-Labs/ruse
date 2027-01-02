@@ -71,6 +71,10 @@ pub trait Extension: Send + Sync {
     fn attach(&self, state_changed: Box<dyn Fn() + Send + Sync>) {
         let _ = state_changed;
     }
+
+    /// The host is closing the instance, and its thread is about to wait for the live-control
+    /// thread to end. A request that waits for the main thread must give up now.
+    fn closing(&self) {}
 }
 
 pub trait Plugin: Send {

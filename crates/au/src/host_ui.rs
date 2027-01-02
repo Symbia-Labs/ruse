@@ -4,9 +4,10 @@
 //! Apple's generic view of its parameters when it has none. It opens in a window of its own,
 //! beside the host, since a host like Resolve shows only Plugin Host's own parameters.
 //!
-//! AppKit runs on the main thread only, so every window call is queued there. Nothing here ever
-//! waits on the main thread while a lock is held, and a window is closed before its unit goes.
+//! AppKit runs on the main thread only, so every window call is queued there, and nothing here
+//! waits for it. A window is closed before its unit goes.
 
+use crate::main_thread;
 use crate::objc::*;
 use crate::sys::*;
 use std::ffi::c_void;
@@ -21,8 +22,6 @@ pub(crate) struct Ui {
     // False once the unit is going: queued work then leaves it alone.
     alive: AtomicBool,
     window: AtomicPtr<c_void>,
-    // Whether any window work was ever queued, so a unit never shown never waits on the main thread.
-    used: AtomicBool,
 }
 
 // The unit pointer is only touched on the main thread, while `alive` says the unit is open.
@@ -36,18 +35,19 @@ impl Ui {
             title: title.to_string(),
             alive: AtomicBool::new(true),
             window: AtomicPtr::new(null_mut()),
-            used: AtomicBool::new(false),
         })
     }
 
     /// Opens the window, or brings it to the front. Returns at once; the window opens on the main thread.
     pub(crate) fn show(self: &Arc<Ui>) {
-        self.queue(show_on_main);
+        let ui = self.clone();
+        main_thread::post(move || show_on_main(&ui));
     }
 
     /// Closes the window if it is open. Returns at once.
     pub(crate) fn hide(self: &Arc<Ui>) {
-        self.queue(hide_on_main);
+        let ui = self.clone();
+        main_thread::post(move || ui.close_now());
     }
 
     pub(crate) fn is_open(&self) -> bool {
@@ -59,47 +59,30 @@ impl Ui {
         }
     }
 
-    fn queue(self: &Arc<Ui>, work: extern "C" fn(*mut c_void)) {
-        self.used.store(true, Ordering::SeqCst);
-        let ctx = Arc::into_raw(self.clone()) as *mut c_void;
-        // SAFETY: the work takes back the Arc it is handed. The main queue lives for the process.
-        unsafe { dispatch_async_f(&_dispatch_main_q as *const c_void, ctx, work) }
-    }
-
-    /// Before the unit is disposed: stops queued work and closes the window, on the main thread,
-    /// waiting for it. The caller must hold no lock the main thread could be waiting on.
-    pub(crate) fn retire(self: &Arc<Ui>) {
+    /// Before the unit is disposed: stops queued work and closes the window. On the main thread,
+    /// unless no window was ever opened.
+    pub(crate) fn retire(&self) {
         self.alive.store(false, Ordering::SeqCst);
-        if !self.used.load(Ordering::SeqCst) {
-            return;
-        }
-        let ctx = Arc::into_raw(self.clone()) as *mut c_void;
-        // SAFETY: as in `queue`; on the main thread already, run it here, since a sync would deadlock.
-        unsafe {
-            if pthread_main_np() != 0 {
-                close_on_main(ctx);
-            } else {
-                dispatch_sync_f(&_dispatch_main_q as *const c_void, ctx, close_on_main);
-            }
-        }
+        self.close_now();
     }
 
     /// Main thread only.
-    unsafe fn close_now(&self) {
+    fn close_now(&self) {
         let w = self.window.swap(null_mut(), Ordering::SeqCst);
         if !w.is_null() {
-            msg0(w, "close");
-            msg0(w, "release");
+            // SAFETY: the window was made and retained in show_on_main, and the swap gives it to one caller.
+            unsafe {
+                msg0(w, "close");
+                msg0(w, "release");
+            }
         }
     }
 }
 
-extern "C" fn show_on_main(ctx: *mut c_void) {
-    // SAFETY: ctx came from Arc::into_raw in `queue`. This runs on the main thread, where AppKit
-    // lives, and `alive` is checked there, before the unit is used: `retire` clears it and then
-    // waits for the main thread, so the unit is open for as long as this runs.
+fn show_on_main(ui: &Ui) {
+    // SAFETY: this runs on the main thread, where AppKit lives and where a unit with a window is
+    // closed. `alive` is checked there first, so the unit is open for as long as this runs.
     unsafe {
-        let ui = Arc::from_raw(ctx as *const Ui);
         if !ui.alive.load(Ordering::SeqCst) {
             return;
         }
@@ -135,22 +118,6 @@ extern "C" fn show_on_main(ctx: *mut c_void) {
             }
         }
         objc_autoreleasePoolPop(pool);
-    }
-}
-
-extern "C" fn hide_on_main(ctx: *mut c_void) {
-    // SAFETY: as in show_on_main.
-    unsafe {
-        let ui = Arc::from_raw(ctx as *const Ui);
-        ui.close_now();
-    }
-}
-
-extern "C" fn close_on_main(ctx: *mut c_void) {
-    // SAFETY: as in show_on_main; called by `retire` on the main thread.
-    unsafe {
-        let ui = Arc::from_raw(ctx as *const Ui);
-        ui.close_now();
     }
 }
 

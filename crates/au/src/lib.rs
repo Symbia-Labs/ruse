@@ -16,6 +16,7 @@ pub mod check;
 pub mod chooser;
 pub mod host;
 mod host_ui;
+pub mod main_thread;
 mod objc;
 pub mod sys;
 pub mod wrapper;

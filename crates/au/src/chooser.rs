@@ -571,9 +571,12 @@ unsafe fn refresh(view: Id) {
     }
     *s.drawn.borrow_mut() = now;
     let name = r.as_ref().ok().and_then(|j| j.get("loaded")).and_then(|l| l.get("name")).and_then(Json::as_str);
-    let text = match (&r, name) {
-        (Err(e), _) => e.as_str(),
-        (_, Some(n)) => n,
+    // A saved effect that hasn't opened here, whose settings the plugin still holds.
+    let waiting = r.as_ref().ok().and_then(|j| j.get("waiting")).and_then(Json::as_str).map(|n| format!("{n} is not open"));
+    let text = match (&r, name, &waiting) {
+        (Err(e), _, _) => e.as_str(),
+        (_, Some(n), _) => n,
+        (_, _, Some(w)) => w,
         _ => "No effect loaded",
     };
     say(s.title.get(), "setStringValue:", text);
