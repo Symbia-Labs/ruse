@@ -7,6 +7,13 @@ T=$(mktemp -d)
 RUSE=${RUSE_MCP:-target/release/ruse-mcp}
 clang -fobjc-arc -framework AudioToolbox -framework Foundation "$(dirname "$0")/hosted.m" -o "$T/hosted"
 
+# The system lists a component that was just installed only once it has scanned the folder.
+for try in {1..12}; do
+  auval -a 2>/dev/null | grep -q "aufx Phst Symb" && break
+  (( try < 12 )) || { echo "the system doesn't list Plugin Host"; exit 1 }
+  sleep 3
+done
+
 coproc "$T/hosted"
 HOST=$!
 trap 'kill $HOST 2>/dev/null; rm -rf "$T"' EXIT
