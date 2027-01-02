@@ -87,6 +87,7 @@ impl Default for PluginHost {
             loading: AtomicBool::new(false),
             closing: AtomicBool::new(false),
             waiting: Mutex::new(None),
+            refused: AtomicBool::new(false),
             last: Mutex::new(Vec::new()),
         });
         let watched = Arc::downgrade(&control);
@@ -133,6 +134,7 @@ fn watch(control: Weak<Control>) {
                 written = bytes;
             }
         }
+        c.retry();
         if Instant::now() >= next {
             let began = Instant::now();
             if c.unit().is_some() {
@@ -201,6 +203,8 @@ struct Control {
     // A saved state whose effect hasn't opened, because the main thread is busy or the effect
     // isn't installed or refused to open. The host saves it back as it came.
     waiting: Mutex<Option<Vec<u8>>>,
+    // Whether the effect in `waiting` was tried and didn't open, so it isn't tried again by itself.
+    refused: AtomicBool,
     // The state as last read, for a save while the effect can't be asked.
     last: Mutex<Vec<u8>>,
 }
@@ -255,6 +259,7 @@ impl Control {
 
     /// Keeps a saved state whose effect isn't open, or lets go of it.
     fn hold(&self, state: Option<Vec<u8>>) {
+        self.refused.store(false, Ordering::SeqCst);
         if let Ok(mut w) = self.waiting.lock() {
             *w = state;
         }
@@ -287,17 +292,19 @@ impl Control {
         let dir = state_dir();
         let _ = std::fs::create_dir_all(&dir);
         let _ = std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700));
-        let path = state_file(slot);
+        // Beside it, then in its place: another instance may read it at any moment.
+        let fresh = dir.join(format!("{slot}.{}.new", std::process::id()));
         let written = std::fs::OpenOptions::new()
             .write(true)
             .create(true)
             .truncate(true)
             .mode(0o600)
-            .open(&path)
+            .open(&fresh)
             .and_then(|mut f| {
                 f.set_permissions(std::fs::Permissions::from_mode(0o600))?;
                 f.write_all(bytes)
-            });
+            })
+            .and_then(|_| std::fs::rename(&fresh, state_file(slot)));
         if let Err(e) = written {
             log(&format!("slot {slot}: could not write its file: {e}"));
         }
@@ -533,10 +540,22 @@ impl Control {
             return false;
         }
         self.hold(Some(bytes.to_vec()));
-        let done = self.on_main(RESTORE, move |c| {
+        self.open_held(RESTORE, tell)
+    }
+
+    /// Tries a saved state again that came while something else used the effect.
+    fn retry(&self) {
+        if self.held().is_some() && !self.refused.load(Ordering::SeqCst) {
+            self.open_held(Wait { keep: false, ..RESTORE }, true);
+        }
+    }
+
+    fn open_held(&self, wait: Wait, tell: bool) -> bool {
+        let done = self.on_main(wait, move |c| {
             // The newest one, or none when something else was loaded since.
             let Some(held) = c.held() else { return true };
             let ok = c.restore_now(&held);
+            c.refused.store(!ok, Ordering::SeqCst);
             c.refresh();
             if tell {
                 c.tell_host();
@@ -545,11 +564,11 @@ impl Control {
         });
         match done {
             Ok(Some(ok)) => ok,
-            Err(Missed::NotStarted | Missed::StillRunning) => {
-                log("restore: the main thread is busy; the effect loads when it is free");
+            Ok(None) | Err(Missed::NotStarted | Missed::StillRunning) => {
+                log("restore: the effect or the main thread is busy; it opens when that is free");
                 true
             }
-            _ => false,
+            Err(Missed::Stopped | Missed::Failed) => false,
         }
     }
 
@@ -794,6 +813,7 @@ mod tests {
         c.params().at(1).set(a.control.slot_number() as f32);
         let ext_c = c.extension().unwrap();
         let mut back = None;
+        let mut said = String::new();
         for _ in 0..40 {
             std::thread::sleep(std::time::Duration::from_millis(100));
             let r = ext_c.handle("inner_get", &Json::obj(vec![("param", gain.get("id").unwrap().clone())])).unwrap();
@@ -801,8 +821,9 @@ mod tests {
                 back = Some(v);
                 break;
             }
+            said = format!("{} {}", r.compact(), ext_c.handle("chooser", &Json::obj(vec![])).unwrap().compact());
         }
-        assert!((back.expect("the slot's file restored the effect") + 7.0).abs() < 1e-3);
+        assert!((back.unwrap_or_else(|| panic!("the slot's file didn't restore the effect: {said}")) + 7.0).abs() < 1e-3);
         let _ = std::fs::remove_file(state_file(a.control.slot_number()));
     }
 
