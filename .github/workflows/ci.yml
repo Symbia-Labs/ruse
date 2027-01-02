@@ -63,12 +63,6 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
 
-      - name: TEMPORARY stress of Plugin Host's tests
-        run: |
-          cargo test --locked -p plugin-host-au --lib --no-run
-          for i in $(seq 1 12); do cargo test --locked -p plugin-host-au --lib 2>&1 | grep -E "FAILED|panicked|restore the|test result" || true; done
-          cat ~/Library/Logs/RUSE/plugin-host.log | cut -c1-160 | grep -v "save: " | tail -150
-
       # Every example has a gates test, so this also runs the gates on each one.
       - name: Test
         run: cargo test --locked --workspace

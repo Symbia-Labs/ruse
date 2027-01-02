@@ -710,6 +710,16 @@ ruse_au::export_au! {
 mod tests {
     use super::*;
 
+    /// A Plugin Host whose files go to a folder of the tests' own, not to the person's.
+    fn plugin_host() -> PluginHost {
+        static FOLDER: std::sync::Once = std::sync::Once::new();
+        FOLDER.call_once(|| {
+            let dir = std::env::temp_dir().join(format!("ruse-plugin-host-{}", std::process::id()));
+            std::env::set_var("RUSE_INSTANCES", dir.join("instances"));
+        });
+        PluginHost::default()
+    }
+
     #[test]
     fn a_saved_state_reads_back() {
         let mut b = Vec::new();
@@ -728,7 +738,7 @@ mod tests {
     /// A project whose effect isn't on this Mac keeps the effect's settings when it is saved again.
     #[test]
     fn keeps_the_settings_of_an_effect_that_does_not_open() {
-        let a = PluginHost::default();
+        let a = plugin_host();
         let ext = a.extension().unwrap();
         let saved = state_bytes("aufx none none", "Nobody: Nothing", b"its settings");
         assert!(!ext.load(&saved));
@@ -744,7 +754,7 @@ mod tests {
     /// request that would reach the effect is refused while another load runs, never left waiting.
     #[test]
     fn answers_the_window() {
-        let a = PluginHost::default();
+        let a = plugin_host();
         let ext = a.extension().unwrap();
         let ask = |text: &str| {
             let req = ruse_core::value::parse(text).unwrap();
@@ -776,7 +786,7 @@ mod tests {
     /// back in a second instance, the way a host reopening a project does.
     #[test]
     fn hosts_apples_band_eq() {
-        let mut a = PluginHost::default();
+        let mut a = plugin_host();
         a.prepare(&Setup { sample_rate: 48000.0, channels: 2, max_block: 512 });
         let ext = a.extension().unwrap();
         let r = ext.handle("load", &ruse_core::value::parse(r#"{"unit":"aufx nbeq appl"}"#).unwrap()).unwrap();
@@ -801,7 +811,7 @@ mod tests {
             let mode = std::fs::metadata(state_file(a.control.slot_number())).unwrap().permissions().mode();
             assert_eq!(mode & 0o777, 0o600, "only the owner reads the state file");
         }
-        let b = PluginHost::default();
+        let b = plugin_host();
         let ext_b = b.extension().unwrap();
         assert!(ext_b.load(&saved));
         let got = ext_b.handle("inner_get", &Json::obj(vec![("param", id)])).unwrap();
@@ -809,7 +819,7 @@ mod tests {
         assert!((v + 7.0).abs() < 1e-3, "{}", got.compact());
 
         // A host that keeps only parameter values: setting the slot number brings the effect back.
-        let c = PluginHost::default();
+        let c = plugin_host();
         c.params().at(1).set(a.control.slot_number() as f32);
         let ext_c = c.extension().unwrap();
         let mut back = None;
@@ -852,7 +862,7 @@ mod tests {
 
     fn host_one(query: &str) -> Result<String, String> {
         let started = std::time::Instant::now();
-        let mut a = PluginHost::default();
+        let mut a = plugin_host();
         a.prepare(&Setup { sample_rate: 48000.0, channels: 2, max_block: 512 });
         let ext = a.extension().unwrap();
         let r = ext.handle("load", &Json::obj(vec![("unit", Json::str(query))])).unwrap();
@@ -883,7 +893,7 @@ mod tests {
         let set = ext.handle("inner_set", &Json::obj(vec![("param", id.clone()), ("value", Json::Num(target))])).unwrap();
         let read = set.get("param").and_then(|p| p.get("value")).and_then(Json::as_f64).ok_or(set.compact())?;
         let saved = ext.save();
-        let b = PluginHost::default();
+        let b = plugin_host();
         let ext_b = b.extension().unwrap();
         if !ext_b.load(&saved) {
             return Err(format!("{name}: a second instance would not load {} bytes of state", saved.len()));
@@ -896,8 +906,9 @@ mod tests {
         }
         let _ = std::fs::remove_file(state_file(a.control.slot_number()));
         Ok(format!(
-            "{name}: {} params, '{pname}' {now} -> {read}, restored {back} from {} bytes, {:.1}s",
+            "{name}: {} params, '{pname}' {now} -> {read}{}, restored {back} from {} bytes, {:.1}s",
             params.len(),
+            if read == now { " (it did not move, so the restore shows little)" } else { "" },
             saved.len(),
             started.elapsed().as_secs_f32()
         ))
