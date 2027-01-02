@@ -153,16 +153,25 @@ mod mac {
         let mut host = PluginHost::default();
         host.prepare(&Setup { sample_rate: 48000.0, channels: 2, max_block: 512 });
         let ext = host.extension().unwrap();
+        // A host reads the state as soon as it is told of a change. It must get the new one.
+        let told = Arc::new(Mutex::new(Vec::new()));
+        let (reader, told2) = (Arc::downgrade(&ext), told.clone());
+        ext.attach(Box::new(move || {
+            if let Some(e) = reader.upgrade() {
+                *told2.lock().unwrap() = e.save();
+            }
+        }));
         for round in 0..3 {
             for load in [ONE, TWO] {
                 let began = Instant::now();
                 let r = ask(&ext, load);
                 assert!(ok(&r), "{}", r.compact());
+                let code = if load == ONE { &b"aufx Wit1 Test"[..] } else { b"aufx Wit2 Test" };
+                assert_eq!(&told.lock().unwrap()[8..8 + code.len()], code, "the host read the loaded effect");
                 assert!(ok(&ask(&ext, r#"{"op":"show"}"#)));
                 settle("its window opens", || ask(&ext, r#"{"op":"loaded"}"#).get("window_open") == Some(&Json::Bool(true)));
                 assert!(ok(&ask(&ext, r#"{"op":"inner_set","param":"Gain","value":-3}"#)));
                 let saved = ext.save();
-                let code = if load == ONE { &b"aufx Wit1 Test"[..] } else { b"aufx Wit2 Test" };
                 assert_eq!(&saved[8..8 + code.len()], code, "the saved name is the loaded effect's");
                 assert!(began.elapsed() < Duration::from_secs(5), "round {round} took {:?}", began.elapsed());
             }

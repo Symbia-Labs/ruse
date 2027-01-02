@@ -314,9 +314,11 @@ impl Control {
         }
     }
 
-    /// After a change from outside the host: the file first, then the host.
+    /// After a change from outside the host: the file first, then the host. On the main thread,
+    /// inside `on_main`. A host told of a change may ask for the state at once, while this still
+    /// uses the effect, and gets what `refresh` read.
     fn changed_from_outside(&self) {
-        self.persist(&self.snapshot());
+        self.persist(&self.refresh());
         self.tell_host();
     }
 
@@ -499,13 +501,20 @@ impl Control {
         if let Some(held) = self.held() {
             return held;
         }
-        if let Ok(Some(Some(now))) = self.on_main(SAVE, |c| c.read_state()) {
-            if let Ok(mut l) = self.last.lock() {
-                *l = now.clone();
-            }
-            return now;
+        match self.on_main(SAVE, |c| c.refresh()) {
+            Ok(Some(now)) => now,
+            _ => self.last.lock().map(|l| l.clone()).unwrap_or_default(),
         }
-        self.last.lock().map(|l| l.clone()).unwrap_or_default()
+    }
+
+    /// Reads the state and keeps it as the last one. On the main thread, inside `on_main`.
+    fn refresh(&self) -> Vec<u8> {
+        let now = self.read_state();
+        let Ok(mut last) = self.last.lock() else { return now.unwrap_or_default() };
+        if let Some(now) = now {
+            *last = now;
+        }
+        last.clone()
     }
 
     /// The state as the effect gives it now, on the main thread. None when the effect gives none.
@@ -528,6 +537,7 @@ impl Control {
             // The newest one, or none when something else was loaded since.
             let Some(held) = c.held() else { return true };
             let ok = c.restore_now(&held);
+            c.refresh();
             if tell {
                 c.tell_host();
             }
