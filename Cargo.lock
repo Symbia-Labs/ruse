@@ -212,6 +212,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "plugin-mono-101"
+version = "0.0.1"
+dependencies = [
+ "ruse-blocks",
+ "ruse-core",
+ "ruse-host",
+ "ruse-synth",
+]
+
+[[package]]
+name = "plugin-mono-101-web"
+version = "0.0.1"
+dependencies = [
+ "plugin-mono-101",
+ "ruse-web",
+]
+
+[[package]]
 name = "plugin-mono-mini"
 version = "0.0.1"
 dependencies = [

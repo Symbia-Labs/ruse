@@ -11,6 +11,7 @@ mod ladder;
 mod noise;
 mod notes;
 mod osc;
+mod ota;
 mod transistor;
 
 pub use decimate::Halfband;
@@ -20,6 +21,7 @@ pub use ladder::DiodeLadder;
 pub use noise::{Drift, Noise};
 pub use notes::{Held, Queue, Voices};
 pub use osc::{Osc, Shape};
+pub use ota::OtaFilter;
 pub use transistor::TransistorLadder;
 
 /// The frequency of a MIDI note, which may fall between two keys.
