@@ -1,14 +1,19 @@
 [package]
 name = "plugin-host-au"
-version = "0.2.0"
+version = "0.2.1"
 edition = "2021"
 license = "MIT"
 description = "Runs another Audio Unit inside a RUSE plugin, so an agent can set its parameters and keep its state in a host that gives no other way in."
 
 [lib]
 name = "plugin_host_au"
-crate-type = ["cdylib"]
+# rlib for tests/main_thread.rs, which runs it in a program with a main run loop, as a host has.
+crate-type = ["cdylib", "rlib"]
 
 [dependencies]
 ruse-core = { workspace = true }
 ruse-au = { workspace = true }
+
+[[test]]
+name = "main_thread"
+harness = false

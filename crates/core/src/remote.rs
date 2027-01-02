@@ -6,6 +6,12 @@
 //! the plugin, the host process, the port and a token. The file is readable only by its
 //! owner, and every request must carry the token.
 //!
+//! Some hosts run a plugin in a sandbox that refuses a listening port: Logic's Audio Unit
+//! process is one. The instance then listens on a Unix socket, `<pid>-s<n>.sock`, and its file
+//! is `<pid>-s<n>.card`, with the socket's path in place of a port. It isn't named `.json`,
+//! because readers older than it delete a `.json` file whose port doesn't answer.
+//! When neither way works, the reason goes to `live-control.log` beside the folder.
+//!
 //! The protocol is one JSON request per line, one JSON reply per line:
 //!
 //! - `{"token": "...", "op": "get"}`: the parameters with their values (the same
@@ -27,7 +33,9 @@ use crate::plugin::Extension;
 use crate::value::{parse, Json};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
-use std::path::PathBuf;
+#[cfg(unix)]
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
@@ -51,9 +59,121 @@ pub type OnSet = Box<dyn Fn(usize, Option<usize>) + Send + Sync>;
 /// A running instance's listener. Dropping it stops the listener and removes the file.
 pub struct Remote {
     stop: Arc<AtomicBool>,
-    thread: Option<JoinHandle<TcpListener>>,
+    thread: Option<JoinHandle<Listener>>,
     file: PathBuf,
+    socket: Option<PathBuf>,
+    ext: Option<Arc<dyn Extension>>,
+    /// The port, or 0 for an instance that listens on a Unix socket.
     pub port: u16,
+}
+
+/// What an instance listens on.
+enum Listener {
+    Tcp(TcpListener),
+    #[cfg(unix)]
+    Unix(UnixListener),
+}
+
+/// One connection, of either kind.
+enum Stream {
+    Tcp(TcpStream),
+    #[cfg(unix)]
+    Unix(UnixStream),
+}
+
+impl Listener {
+    /// A free port on 127.0.0.1, which the system gives to one listener at a time.
+    fn tcp() -> std::io::Result<(Listener, u16)> {
+        let l = TcpListener::bind(("127.0.0.1", 0))?;
+        l.set_nonblocking(true)?;
+        let port = l.local_addr()?.port();
+        Ok((Listener::Tcp(l), port))
+    }
+
+    /// A socket of this process's own in `dir`, with its id. Two plugins in one host are two
+    /// libraries, so the socket file, which only one of them can create, decides the number.
+    #[cfg(unix)]
+    fn unix(dir: &Path) -> std::io::Result<(Listener, String, PathBuf)> {
+        use std::os::unix::fs::PermissionsExt;
+        for n in 0..10_000 {
+            let id = format!("{}-s{n}", std::process::id());
+            let path = dir.join(format!("{id}.sock"));
+            match UnixListener::bind(&path) {
+                Ok(l) => {
+                    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
+                    l.set_nonblocking(true)?;
+                    return Ok((Listener::Unix(l), id, path));
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::AddrInUse => {}
+                Err(e) => return Err(e),
+            }
+        }
+        Err(std::io::Error::other("no free socket name"))
+    }
+
+    fn accept(&self) -> std::io::Result<Stream> {
+        match self {
+            Listener::Tcp(l) => l.accept().map(|(s, _)| Stream::Tcp(s)),
+            #[cfg(unix)]
+            Listener::Unix(l) => l.accept().map(|(s, _)| Stream::Unix(s)),
+        }
+    }
+}
+
+impl Stream {
+    fn read_timeout(&self, limit: Duration) -> std::io::Result<()> {
+        match self {
+            Stream::Tcp(s) => s.set_nonblocking(false).and_then(|_| s.set_read_timeout(Some(limit))),
+            #[cfg(unix)]
+            Stream::Unix(s) => s.set_nonblocking(false).and_then(|_| s.set_read_timeout(Some(limit))),
+        }
+    }
+
+    fn another(&self) -> std::io::Result<Stream> {
+        Ok(match self {
+            Stream::Tcp(s) => Stream::Tcp(s.try_clone()?),
+            #[cfg(unix)]
+            Stream::Unix(s) => Stream::Unix(s.try_clone()?),
+        })
+    }
+}
+
+impl Read for Stream {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        match self {
+            Stream::Tcp(s) => s.read(buf),
+            #[cfg(unix)]
+            Stream::Unix(s) => s.read(buf),
+        }
+    }
+}
+
+impl Write for Stream {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        match self {
+            Stream::Tcp(s) => s.write(buf),
+            #[cfg(unix)]
+            Stream::Unix(s) => s.write(buf),
+        }
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        match self {
+            Stream::Tcp(s) => s.flush(),
+            #[cfg(unix)]
+            Stream::Unix(s) => s.flush(),
+        }
+    }
+}
+
+/// Says why an instance has no live control, since a plugin in a host has nowhere else to say it.
+fn log_failure(why: &str) {
+    let dir = directory();
+    let Some(dir) = dir.parent() else { return };
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(dir.join("live-control.log")) {
+        let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+        let _ = writeln!(f, "{t} [{} {}] {why}", std::process::id(), host_name());
+    }
 }
 
 /// Where instances list themselves. `RUSE_INSTANCES` overrides it (tests, a second user).
@@ -100,6 +220,7 @@ struct Card {
     id: String,
     identity: Identity,
     port: u16,
+    socket: Option<PathBuf>,
     token: String,
     label: String,
 }
@@ -109,6 +230,9 @@ impl Card {
     fn file_json(&self) -> Json {
         let mut j = self.json();
         if let Json::Obj(o) = &mut j {
+            if let Some(path) = &self.socket {
+                o.push(("socket".to_string(), Json::str(path.to_string_lossy())));
+            }
             o.push(("token".to_string(), Json::str(self.token.clone())));
         }
         j
@@ -145,35 +269,80 @@ impl Remote {
         if std::env::var("RUSE_REMOTE").is_ok_and(|v| v == "0") {
             return None;
         }
-        let listener = TcpListener::bind(("127.0.0.1", 0)).ok()?;
-        listener.set_nonblocking(true).ok()?;
-        let port = listener.local_addr().ok()?.port();
+        match Remote::listen(params, identity, on_set, ext, Listener::tcp()) {
+            Ok(r) => Some(r),
+            Err(why) => {
+                log_failure(&format!("no live control: {why}"));
+                None
+            }
+        }
+    }
+
+    /// Starts on the port, or on a Unix socket when the host's sandbox refused one.
+    fn listen(
+        params: ParamSet,
+        identity: Identity,
+        on_set: Option<OnSet>,
+        ext: Option<Arc<dyn Extension>>,
+        tcp: std::io::Result<(Listener, u16)>,
+    ) -> Result<Remote, String> {
         let dir = directory();
-        std::fs::create_dir_all(&dir).ok()?;
+        std::fs::create_dir_all(&dir).map_err(|e| format!("could not make {}: {e}", dir.display()))?;
         // The port, not a counter: every plugin is a library with its own statics, so two
         // plugins in one host would count the same numbers and overwrite each other's file.
-        // The system gives a port to one listener at a time.
-        let id = format!("{}-{port}", std::process::id());
-        let file = dir.join(format!("{id}.json"));
-        let card = Arc::new(Mutex::new(Card { id, identity, port, token: token(), label: String::new() }));
-        write_private(&file, &card.lock().ok()?.file_json().pretty()).ok()?;
+        let (listener, id, port, socket) = match tcp {
+            Ok((l, port)) => (l, format!("{}-{port}", std::process::id()), port, None),
+            #[cfg(unix)]
+            Err(e) => {
+                let (l, id, path) = Listener::unix(&dir).map_err(|u| format!("no port ({e}) and no socket ({u})"))?;
+                (l, id, 0, Some(path))
+            }
+            #[cfg(not(unix))]
+            Err(e) => return Err(format!("no port: {e}")),
+        };
+        let file = dir.join(format!("{id}.{}", if socket.is_some() { "card" } else { "json" }));
+        let text;
+        let card = {
+            let c = Card { id, identity, port, socket: socket.clone(), token: token(), label: String::new() };
+            text = c.file_json().pretty();
+            Arc::new(Mutex::new(c))
+        };
         let stop = Arc::new(AtomicBool::new(false));
         let (stop2, file2) = (stop.clone(), file.clone());
-        let thread = std::thread::Builder::new()
-            .name("ruse-remote".into())
-            .spawn(move || serve(listener, params, card, file2, stop2, on_set, ext))
-            .ok()?;
-        Some(Remote { stop, thread: Some(thread), file, port })
+        let hooks = Hooks { on_set, ext: ext.clone() };
+        let started = write_private(&file, &text).map_err(|e| format!("could not write {}: {e}", file.display())).and_then(|_| {
+            std::thread::Builder::new()
+                .name("ruse-remote".into())
+                .spawn(move || serve(listener, params, card, file2, stop2, hooks))
+                .map_err(|e| format!("could not start its thread: {e}"))
+        });
+        match started {
+            Ok(thread) => Ok(Remote { stop, thread: Some(thread), file, socket, ext, port }),
+            Err(e) => {
+                let _ = std::fs::remove_file(&file);
+                if let Some(s) = &socket {
+                    let _ = std::fs::remove_file(s);
+                }
+                Err(e)
+            }
+        }
     }
 }
 
 impl Drop for Remote {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Relaxed);
+        // The thread may be inside a request that waits for this very thread.
+        if let Some(e) = &self.ext {
+            e.closing();
+        }
         // The listener comes back from the thread and closes after the file is gone. Closed
         // sooner, its port could go to a new instance, whose file has this same name.
         let _listener = self.thread.take().and_then(|t| t.join().ok());
         let _ = std::fs::remove_file(&self.file);
+        if let Some(s) = &self.socket {
+            let _ = std::fs::remove_file(s);
+        }
     }
 }
 
@@ -182,11 +351,10 @@ struct Hooks {
     ext: Option<Arc<dyn Extension>>,
 }
 
-fn serve(listener: TcpListener, params: ParamSet, card: Arc<Mutex<Card>>, file: PathBuf, stop: Arc<AtomicBool>, on_set: Option<OnSet>, ext: Option<Arc<dyn Extension>>) -> TcpListener {
-    let hooks = Hooks { on_set, ext };
+fn serve(listener: Listener, params: ParamSet, card: Arc<Mutex<Card>>, file: PathBuf, stop: Arc<AtomicBool>, hooks: Hooks) -> Listener {
     while !stop.load(Ordering::Relaxed) {
         match listener.accept() {
-            Ok((stream, _)) => {
+            Ok(stream) => {
                 // One client at a time, briefly: a request is a line and its reply.
                 let _ = talk(stream, &params, &card, &file, &stop, &hooks);
             }
@@ -196,10 +364,9 @@ fn serve(listener: TcpListener, params: ParamSet, card: Arc<Mutex<Card>>, file: 
     listener
 }
 
-fn talk(stream: TcpStream, params: &ParamSet, card: &Mutex<Card>, file: &PathBuf, stop: &AtomicBool, hooks: &Hooks) -> std::io::Result<()> {
-    stream.set_nonblocking(false)?;
-    stream.set_read_timeout(Some(Duration::from_millis(100)))?;
-    let mut out = stream.try_clone()?;
+fn talk(stream: Stream, params: &ParamSet, card: &Mutex<Card>, file: &PathBuf, stop: &AtomicBool, hooks: &Hooks) -> std::io::Result<()> {
+    stream.read_timeout(Duration::from_millis(100))?;
+    let mut out = stream.another()?;
     let mut reader = BufReader::new(stream);
     let mut line = String::new();
     while !stop.load(Ordering::Relaxed) {
@@ -311,7 +478,10 @@ pub struct Listed {
     pub format: String,
     pub host: String,
     pub pid: u32,
+    /// 0 for an instance that listens on `socket`.
     pub port: u16,
+    /// The Unix socket of an instance whose host allows no port.
+    pub socket: Option<PathBuf>,
     pub label: String,
     token: String,
 }
@@ -328,16 +498,23 @@ impl Listed {
         ])
     }
 
+    fn connect(&self, limit: Duration) -> std::io::Result<Stream> {
+        match &self.socket {
+            #[cfg(unix)]
+            Some(path) => UnixStream::connect(path).map(Stream::Unix),
+            _ if self.port == 0 => Err(std::io::ErrorKind::NotFound.into()),
+            _ => TcpStream::connect_timeout(&std::net::SocketAddr::from(([127, 0, 0, 1], self.port)), limit).map(Stream::Tcp),
+        }
+    }
+
     /// Sends one request (the token is added) and returns the reply.
     pub fn request(&self, mut req: Json) -> Result<Json, String> {
         if let Json::Obj(o) = &mut req {
             o.retain(|(k, _)| k != "token");
             o.push(("token".to_string(), Json::str(self.token.clone())));
         }
-        let addr = std::net::SocketAddr::from(([127, 0, 0, 1], self.port));
-        let mut s = TcpStream::connect_timeout(&addr, Duration::from_millis(500))
-            .map_err(|e| format!("instance {} isn't answering: {e}", self.id))?;
-        s.set_read_timeout(Some(Duration::from_secs(30))).map_err(|e| e.to_string())?;
+        let mut s = self.connect(Duration::from_millis(500)).map_err(|e| format!("instance {} isn't answering: {e}", self.id))?;
+        s.read_timeout(Duration::from_secs(30)).map_err(|e| e.to_string())?;
         s.write_all(format!("{}\n", req.compact()).as_bytes()).map_err(|e| e.to_string())?;
         let mut line = String::new();
         BufReader::new(s).read_line(&mut line).map_err(|e| format!("no reply from instance {}: {e}", self.id))?;
@@ -352,16 +529,19 @@ pub fn instances() -> Vec<Listed> {
     let Ok(dir) = std::fs::read_dir(directory()) else { return out };
     for e in dir.flatten() {
         let path = e.path();
-        if path.extension().and_then(|x| x.to_str()) != Some("json") {
+        if !matches!(path.extension().and_then(|x| x.to_str()), Some("json" | "card")) {
             continue;
         }
         let Some(card) = std::fs::read_to_string(&path).ok().and_then(|t| parse(&t).ok()) else { continue };
         let s = |k: &str| card.get(k).and_then(Json::as_str).unwrap_or("").to_string();
         let n = |k: &str| card.get(k).and_then(Json::as_f64).unwrap_or(0.0);
-        let l = Listed { id: s("id"), plugin: s("plugin"), format: s("format"), host: s("host"), pid: n("pid") as u32, port: n("port") as u16, label: s("label"), token: s("token") };
-        let addr = std::net::SocketAddr::from(([127, 0, 0, 1], l.port));
-        if l.port == 0 || TcpStream::connect_timeout(&addr, Duration::from_millis(200)).is_err() {
+        let l = Listed { id: s("id"), plugin: s("plugin"), format: s("format"), host: s("host"), pid: n("pid") as u32, port: n("port") as u16, socket: card.get("socket").and_then(Json::as_str).map(PathBuf::from), label: s("label"), token: s("token") };
+        if l.connect(Duration::from_millis(200)).is_err() {
             let _ = std::fs::remove_file(&path);
+            // Only the socket beside the file, whatever the file says.
+            if l.socket.is_some() {
+                let _ = std::fs::remove_file(path.with_extension("sock"));
+            }
             continue;
         }
         out.push(l);
@@ -420,8 +600,52 @@ mod tests {
         parse(line.trim()).unwrap()
     }
 
+    /// The folder is named by an environment variable, so the tests that use it take turns.
+    static TURN: Mutex<()> = Mutex::new(());
+
+    /// Where the host's sandbox refuses a port, as Logic's Audio Unit process does, the instance
+    /// is found and set through its socket, and closing it takes both files away.
+    #[cfg(unix)]
+    #[test]
+    fn an_instance_without_a_port_listens_on_a_socket() {
+        let _turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = std::env::temp_dir().join(format!("ruse-sock-{}", std::process::id()));
+        std::env::set_var("RUSE_INSTANCES", &dir);
+        let refused = || Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied));
+        let start = |name: &str| {
+            let params = set();
+            let r = Remote::listen(params.clone(), Identity { plugin: name.into(), format: "au" }, None, None, refused()).expect("starts");
+            (params, r)
+        };
+        let (a, first) = start("one");
+        let (b, second) = start("two");
+        let ids: Vec<String> = instances().into_iter().map(|l| l.id).collect();
+        assert_eq!(ids, [format!("{}-s0", std::process::id()), format!("{}-s1", std::process::id())]);
+        // A reader that knows only ports skips it, and so doesn't delete it.
+        assert!(std::fs::read_dir(&dir).unwrap().flatten().all(|e| e.path().extension().unwrap() != "json"));
+        for name in [format!("{}-s0.sock", std::process::id()), format!("{}-s0.card", std::process::id())] {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(std::fs::metadata(dir.join(name)).unwrap().permissions().mode() & 0o777, 0o600);
+        }
+        let r = find("two").unwrap().request(parse(r#"{"op":"set","values":{"gain":-4}}"#).unwrap()).unwrap();
+        assert_eq!(r.get("ok").and_then(Json::as_bool), Some(true), "{}", r.compact());
+        assert_eq!((a.by_id("gain").unwrap().get(), b.by_id("gain").unwrap().get()), (0.0, -4.0));
+        assert!(find("one").unwrap().request(parse(r#"{"op":"label","label":"Kick"}"#).unwrap()).is_ok());
+        assert_eq!(find("kick").unwrap().plugin, "one");
+        drop((first, second));
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0, "the files go with the instances");
+
+        // What a crashed host leaves is cleared, and its number used again.
+        drop(UnixListener::bind(dir.join("1-s0.sock")).unwrap());
+        std::fs::write(dir.join("1-s0.card"), format!(r#"{{"id":"1-s0","socket":"{}"}}"#, dir.join("1-s0.sock").display())).unwrap();
+        assert!(instances().is_empty());
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn a_running_instance_is_listed_set_and_read_back() {
+        let _turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
         let dir = std::env::temp_dir().join(format!("ruse-remote-test-{}", std::process::id()));
         std::env::set_var("RUSE_INSTANCES", &dir);
         let params = set();

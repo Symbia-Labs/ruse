@@ -86,6 +86,11 @@ jobs:
       - name: Build and install Plugin Host
         run: zsh examples/plugin-host-au/bundle.sh
 
+      - name: Reach Plugin Host in the system's Audio Unit process
+        run: |
+          killall -9 AudioComponentRegistrar 2>/dev/null || true
+          zsh examples/plugin-host-au/tests/hosted.sh
+
       - name: Validate every Audio Unit with auval
         run: |
           killall -9 AudioComponentRegistrar 2>/dev/null || true
