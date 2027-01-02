@@ -1,18 +1,24 @@
-# RUSE
+# Ruse
 
-RUSE is a Rust framework for audio plugins. Imagine the plugin you want, and collaborate with an agent to build it, refine it, and package it in CLAP or AU through RUSE's MCP tools. You never have to deal with the code if you don't want to.
+Ruse is an open source Rust framework for building audio plugins with AI agents. Plugins are assembled from tested signal-processing blocks and must pass seven automated checks before they are packaged.
 
-- **Musicians.** Describe the effect you hear in your head, and an agent turns it into a plugin you can load in Logic or any other Audio Unit or CLAP host, with no code to write.
-- **Sound designers.** Build the exact processor a sound needs from tested DSP blocks, on anything from mono to 64 channels for surround and immersive work.
-- **Commercial plugin developers.** Ship closed-source CLAP and Audio Unit plugins in memory-safe Rust with no licence fees, and have every build validated automatically, including Apple's auval.
+An AI agent works through ruse-mcp, a Model Context Protocol (MCP) server. From a description of the effect, the agent connects the blocks into a processing graph, builds the plugin, and packages it as a CLAP plugin or an Audio Unit. Custom processing can be written in Rust where the blocks are not sufficient.
 
-All of RUSE is new code, with nothing forked or ported from JUCE or any other framework. The aim is to replace JUCE.
+Ruse is in public beta at version 0.3.0. Plugins build and package on macOS.
 
-JUCE has been the standard way to build audio plugins for twenty years. It is written in C++, owned by PACE since 2020, and licensed under the AGPL or a paid commercial licence. It was designed for a person writing C++ by hand.
+- [Overview](https://www.symbia-labs.com/ruse/)
+- [Fourteen finished plugins](https://www.symbia-labs.com/ruse/plugins/examples/), free to download
+- [White paper](https://www.symbia-labs.com/ruse/paper/), with test results and known limitations
 
-RUSE is designed for human and AI collaboration. Every plugin begins as a manifest, a single file that lists its controls and its signal path. You and your agent edit the manifest together, and RUSE generates the code. Before any plugin can be packaged, it has to pass the same automated checks for faults such as dropouts and runaway output levels, so it is safe to load even when nobody has read its code. It is written in Rust. Before a Rust program runs, its compiler checks how every part of it uses memory and shares data between threads, and code that passes those checks, which Rust calls safe code, is guaranteed to use memory correctly and to keep shared data intact. That matters for plugins. A plugin runs inside the host, so a memory fault in one plugin takes down the whole session, and a plugin's audio and its controls run on separate threads that share data constantly. RUSE plugins use only safe Rust, so the compiler proves this for every plugin, whether a person or an agent wrote the code. It is MIT licensed, so a commercial plugin built on RUSE pays no licence fee.
+## Automated checks
 
-RUSE is in public beta at version 0.3.0. Plugins build and package on macOS, as CLAP plugins and Audio Units.
+A plugin runs inside the host application, where a memory fault can end the session and uncontrolled feedback can reach full output level. These risks increase when code is generated and may never be reviewed.
+
+Generated plugins are restricted to safe Rust, which excludes this class of memory fault at compile time. Each build is then tested at the limits of its parameters. Further checks cover memory allocation during processing, consistency across buffer sizes and repeatability. Plugins that fail are not packaged. [Gates](docs/gates.md) describes all seven.
+
+## Ruse and JUCE
+
+JUCE is the established C++ framework for plugin development, licensed by PACE under the AGPL or a commercial license. It is the appropriate choice for VST3, AUv3, Windows, Linux or custom editor windows, which Ruse does not yet support. Ruse contains no code from JUCE or any other framework, and its MIT license permits closed-source commercial use without fees.
 
 ## Quick start
 
@@ -57,10 +63,10 @@ Ask it for a plugin, such as a tilt equalizer with one knob. [Getting started](d
 ## Goals
 
 - **MCP is how plugins get made.** The agent and the framework's tools carry the whole job of designing and building a plugin. MCP hooks inside a finished plugin come second.
-- **All new code.** RUSE has no dependencies outside this repository.
+- **No outside dependencies.** Ruse has no dependencies outside this repository.
 - **Parameters describe themselves.** Each one carries a name, description, unit, range, curve, choices, scope and group, so a knob in a window and a tool call from an agent share one definition.
 - **Many channels from the start.** A plugin can run on one channel or on sixty-four.
-- **A quiet audio thread.** `process` never allocates, locks or blocks.
+- **No blocking on the audio thread.** `process` never allocates, locks or blocks.
 
 ## Not built yet
 
@@ -83,4 +89,4 @@ Bug reports, block requests, examples, new blocks and fixes are welcome. [CONTRI
 
 ## License
 
-MIT. See [LICENSE](LICENSE). You can build and sell closed-source plugins with RUSE, as long as RUSE's copyright and license notice travel with them.
+MIT. See [LICENSE](LICENSE). You can build and sell closed-source plugins with Ruse, as long as Ruse's copyright and license notice travel with them.
